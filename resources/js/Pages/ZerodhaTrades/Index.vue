@@ -3,6 +3,7 @@ import { ref, computed, onMounted } from 'vue';
 import DBService from '@/Service/Utils/DBService.js';
 import { fmtNum, fmtPrice, fmtDate } from '@/Service/Utils/Format.js';
 import ChartPopup from '@/Includes/Charts/ChartPopup.vue';
+import PortfolioAdjustForm from '@/Includes/ZerodhaTrades/PortfolioAdjustForm.vue';
 
 // Your Zerodha executions: loaded from a tradebook file (Console → Reports → Tradebook, CSV or Excel) or synced from Kite
 // (today's trades; the daily `zerodha:sync-trades` command does the same). Partial fills of one order show as one line.
@@ -11,11 +12,13 @@ const loaded   = ref(false);
 const orders   = ref([]);
 const summary  = ref({});
 const imports  = ref([]);
+const buckets  = ref([]);       // portfolio buckets to apply an order to
+const log      = ref([]);       // the portfolio adjustments made from here (newest first)
 const total    = ref(0);
 const pages    = ref(1);
 const perPage  = ref(50);
 
-const tab    = ref('orders');       // 'orders' | 'imports'
+const tab    = ref('orders');       // 'orders' | 'imports' | 'log'
 const search = ref('');
 const side   = ref('');
 const from   = ref('');
@@ -41,6 +44,8 @@ function fetchData() {
         orders.value  = data.orders;
         summary.value = data.summary;
         imports.value = data.imports;
+        buckets.value = data.buckets;
+        log.value     = data.log;
         total.value   = data.total;
         pages.value   = data.pages;
         perPage.value = data.per_page;
@@ -154,7 +159,33 @@ function openChart(row) {
     showChartPopup.value = true;
 }
 
-const COLS = 9;
+// ─── Apply an order to a portfolio bucket (and undo it) ──────────────
+
+const showAdjust  = ref(false);
+const adjustOrder = ref(null);
+
+function openAdjust(o) { adjustOrder.value = o; showAdjust.value = true; }
+
+function onApplied(message) {
+    result.value = { ok: true, failed: false, message, conflicts: [], skipped: [] };
+    fetchData();
+}
+
+function undoAdjust(a) {
+    const what = a.removed ? `${a.symbol} will be put back in “${a.bucket}” with ${fmtNum(a.before_qty)} @ ${fmtPrice(a.before_avg)}`
+        : (a.created ? `${a.symbol} will be taken out of “${a.bucket}” again` : `${a.symbol} in “${a.bucket}” goes back to ${fmtNum(a.before_qty)} @ ${fmtPrice(a.before_avg)}`);
+    if (!confirm(`Undo this adjustment?\n\n${what}.`)) return;
+    DBService.postData('/api/zerodha-trades/portfolio-undo', { id: a.id }).then((data) => {
+        if (!data.success) { alert(data.message); return; }
+        result.value = { ok: true, failed: false, message: data.message, conflicts: [], skipped: [] };
+        fetchData();
+    });
+}
+
+const adjustTitle = (a) => `${a.side === 'buy' ? 'Bought' : 'Sold'} ${a.qty} — ${a.created ? 'added to' : (a.removed ? 'removed from' : 'adjusted in')} “${a.bucket}”: `
+    + (a.removed ? `was ${a.before_qty} @ ${fmtPrice(a.before_avg)}, sold in full` : `${a.before_qty} @ ${fmtPrice(a.before_avg)} → ${a.after_qty} @ ${fmtPrice(a.after_avg)}`) + ` (${a.at})`;
+
+const COLS = 10;
 </script>
 
 <template>
@@ -230,6 +261,7 @@ const COLS = 9;
             <div class="pf-tabs">
                 <button class="pf-tab" :class="{ active: tab === 'orders' }" @click="tab = 'orders'">Orders <span class="pf-tab-count">{{ fmtNum(total) }}</span></button>
                 <button class="pf-tab" :class="{ active: tab === 'imports' }" @click="tab = 'imports'">Imports <span class="pf-tab-count">{{ imports.length }}</span></button>
+                <button class="pf-tab" :class="{ active: tab === 'log' }" @click="tab = 'log'" title="Orders applied to a portfolio bucket">Portfolio log <span class="pf-tab-count">{{ log.length }}</span></button>
                 <span class="pf-tab-spacer"></span>
                 <template v-if="tab === 'orders'">
                     <select v-model="side" class="form-select form-select-sm zt-filter" @change="refilter">
@@ -257,6 +289,7 @@ const COLS = 9;
                             <th class="th-sort text-end" :class="{ sorted: sortBy === 'value' }" @click="sort('value')">Value <i class="bi" :class="sortIcon('value')"></i></th>
                             <th class="text-end" title="How many separate executions the order was filled in">Fills</th>
                             <th>Source</th>
+                            <th class="text-end" style="min-width:150px" title="Add this buy / sell to a portfolio bucket">Portfolio</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -294,6 +327,15 @@ const COLS = 9;
                                     <span class="status-chip" :class="o.source === 'api' ? 'chip-amber' : 'chip-neutral'" :title="o.source === 'api' ? 'Synced from Kite' : 'From an uploaded tradebook'">{{ o.source === 'api' ? 'Kite' : 'File' }}</span>
                                     <span v-if="o.product" class="cell-secondary ms-1">{{ o.product }}</span>
                                 </td>
+                                <td class="text-end text-nowrap">
+                                    <template v-if="o.adjusted">
+                                        <span class="status-chip chip-green" :title="adjustTitle(o.adjusted)"><i class="bi bi-check2-circle"></i> Adjusted · {{ o.adjusted.bucket }}</span>
+                                        <button class="tbl-icon-btn tbl-icon-btn-danger ms-1" title="Undo this adjustment" @click="undoAdjust(o.adjusted)"><i class="bi bi-arrow-counterclockwise"></i></button>
+                                    </template>
+                                    <button v-else class="btn-secondary-sm" :title="o.side === 'buy' ? 'Add this buy to a portfolio bucket (quantity up, average price re-worked)' : 'Take this sell off a portfolio bucket'" @click="openAdjust(o)">
+                                        <i class="bi bi-collection"></i> {{ o.side === 'buy' ? 'Add to' : 'Remove from' }} portfolio
+                                    </button>
+                                </td>
                             </tr>
 
                             <tr v-if="open[o.key]" class="trade-detail-row">
@@ -327,6 +369,42 @@ const COLS = 9;
                         <button class="btn-secondary-sm" :disabled="page >= pages" @click="goto(pages)"><i class="bi bi-chevron-bar-right"></i></button>
                     </span>
                 </div>
+            </div>
+
+            <!-- Portfolio log -->
+            <div v-else-if="tab === 'log'" class="table-responsive">
+                <table class="table table-hover align-middle mb-0">
+                    <thead>
+                        <tr>
+                            <th>Adjusted</th><th>Order</th><th>Bucket</th>
+                            <th class="text-end">Before</th><th class="text-end">After</th><th>Status</th><th class="text-end">Actions</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr v-if="!log.length">
+                            <td colspan="7" class="text-center py-5 text-muted">Nothing applied to a portfolio bucket yet. Use <strong>Add to portfolio</strong> on an order.</td>
+                        </tr>
+                        <tr v-for="a in log" :key="a.id" :class="{ 'text-muted': a.undone_at }">
+                            <td class="text-nowrap">{{ a.at }}</td>
+                            <td>
+                                <span class="status-chip" :class="a.side === 'buy' ? 'chip-green' : 'chip-red'" style="text-transform:uppercase">{{ a.side }}</span>
+                                <span class="mono fw-semibold ms-1">{{ a.symbol }}</span> <span class="mono">{{ fmtNum(a.qty) }} @ {{ fmtPrice(a.price) }}</span>
+                                <div class="cell-secondary" style="margin:0">{{ fmtDate(a.trade_date) }}</div>
+                            </td>
+                            <td>{{ a.bucket }}</td>
+                            <td class="text-num"><template v-if="a.created"><span class="text-muted">not held</span></template><template v-else>{{ fmtNum(a.before_qty) }} @ {{ fmtPrice(a.before_avg) }}</template></td>
+                            <td class="text-num"><template v-if="a.removed"><span class="pnl-neg">removed</span></template><template v-else>{{ fmtNum(a.after_qty) }} @ {{ fmtPrice(a.after_avg) }}</template></td>
+                            <td>
+                                <span v-if="a.undone_at" class="status-chip chip-neutral" :title="'Undone ' + a.undone_at">Undone</span>
+                                <span v-else class="status-chip chip-green">Applied</span>
+                                <span v-if="a.created && !a.undone_at" class="cell-secondary ms-1" style="display:inline">added to bucket</span>
+                            </td>
+                            <td class="text-end">
+                                <button v-if="!a.undone_at" class="tbl-icon-btn tbl-icon-btn-danger" title="Undo this adjustment" @click="undoAdjust(a)"><i class="bi bi-arrow-counterclockwise"></i></button>
+                            </td>
+                        </tr>
+                    </tbody>
+                </table>
             </div>
 
             <!-- Imports -->
@@ -368,5 +446,6 @@ const COLS = 9;
         </div>
     </div>
 
+    <PortfolioAdjustForm :show="showAdjust" :order="adjustOrder" :buckets="buckets" @close="showAdjust = false" @applied="onApplied" />
     <ChartPopup :show="showChartPopup" :items="popupItems" :start-index="popupStart" @close="showChartPopup = false" />
 </template>

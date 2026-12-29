@@ -1475,3 +1475,12 @@ tr.trade-detail-row > td { background: #F8FAFC; padding-top: 10px; padding-botto
   &.buy.on  { background: #E6F6EE; border-color: #0E9F5B; color: #0A7A45; }
   &.sell.on { background: #FDECEC; border-color: #E03131; color: #B42318; }
 }
+
+// Zerodha Trades → "Add to portfolio" drawer
+.pa-order { padding: 10px 12px; border: 1px solid var(--card-border, #e3e7ee); border-radius: 8px; background: var(--table-header-bg, #f7f8fb); font-size: 13.5px; }
+.pa-preview {
+    width: 100%; font-size: 13px; border: 1px solid var(--card-border, #e3e7ee); border-radius: 8px; border-collapse: separate; border-spacing: 0; overflow: hidden;
+    th { font-weight: 600; font-size: 11.5px; padding: 6px 10px; color: var(--text-muted, #6b7685); background: var(--table-header-bg, #f7f8fb); }
+    td { padding: 7px 10px; border-top: 1px solid var(--card-border, #e3e7ee); }
+    .pa-after td { font-weight: 600; }
+}

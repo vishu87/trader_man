@@ -599,3 +599,32 @@ INSERT IGNORE INTO `live_signal_duplicates` (raw_id, alert_name, scan_name, exch
   SELECT s.raw_id, s.alert_name, s.scan_name, s.exchange, s.symbol, s.trigger_price, s.sector, s.market_cap, s.alert_rsi, s.alert_close, s.triggered_at, s.received_at, s.repeat_of, f.alert_name, s.reason, s.created_at
     FROM `live_signals` s LEFT JOIN `live_signals` f ON f.id = s.repeat_of WHERE s.ignored = 1 AND s.reason LIKE 'repeat of%';
 DELETE FROM `live_signals` WHERE `ignored` = 1 AND `reason` LIKE 'repeat of%';
+
+-- Zerodha order applied to a portfolio bucket (a buy adds to the holding and re-averages the price; a sell takes quantity off, and a holding
+-- sold down to 0 is removed). One row per application: before / after quantity + average price, so it can be seen in the log and undone.
+-- order_key = "exchange|date|symbol|buy/sell|exchange order id" (same as the order line on the Zerodha Trades page). undone_at set = reversed.
+CREATE TABLE `portfolio_adjustments` (
+  `id` INT NOT NULL AUTO_INCREMENT,
+  `order_key` VARCHAR(150) NOT NULL,
+  `exchange` VARCHAR(10) NOT NULL,
+  `symbol` VARCHAR(50) NOT NULL,
+  `side` VARCHAR(4) NOT NULL,
+  `trade_date` DATE NOT NULL,
+  `quantity` INT NOT NULL,
+  `price` DECIMAL(14,4) NOT NULL,
+  `bucket_id` INT NOT NULL,
+  `bucket_name` VARCHAR(100) NOT NULL,
+  `holding_id` INT NULL DEFAULT NULL,
+  `before_qty` INT NOT NULL DEFAULT 0,
+  `before_avg` DECIMAL(14,4) NOT NULL DEFAULT 0,
+  `after_qty` INT NOT NULL DEFAULT 0,
+  `after_avg` DECIMAL(14,4) NOT NULL DEFAULT 0,
+  `holding_created` TINYINT(1) NOT NULL DEFAULT 0,
+  `holding_removed` TINYINT(1) NOT NULL DEFAULT 0,
+  `holding_snapshot` TEXT NULL,
+  `created_at` DATETIME NOT NULL,
+  `undone_at` DATETIME NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  INDEX (`order_key`),
+  INDEX (`bucket_id`, `symbol`)
+) ENGINE=InnoDB;

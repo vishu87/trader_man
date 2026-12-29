@@ -102,6 +102,9 @@ Route::prefix('/zerodha-trades')->group(function () {
     Route::post('/upload', [ZerodhaTradesController::class, 'upload']);
     Route::post('/sync',   [ZerodhaTradesController::class, 'sync']);
     Route::post('/undo',   [ZerodhaTradesController::class, 'undo']);
+    Route::post('/portfolio-preview', [ZerodhaTradesController::class, 'portfolioPreview']);
+    Route::post('/portfolio-apply',   [ZerodhaTradesController::class, 'portfolioApply']);
+    Route::post('/portfolio-undo',    [ZerodhaTradesController::class, 'portfolioUndo']);
 });
 
 Route::prefix('/scanner')->group(function () {

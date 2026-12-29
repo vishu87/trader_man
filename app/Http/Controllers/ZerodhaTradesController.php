@@ -10,6 +10,9 @@ use Inertia\Inertia;
 use App\Models\User;
 use App\Models\ZerodhaImport;
 use App\Models\ZerodhaTrade;
+use App\Models\PortfolioAdjustment;
+use App\Models\PortfolioBucket;
+use App\Services\PortfolioAdjust;
 use App\Services\ZerodhaTrades;
 
 /**
@@ -83,7 +86,12 @@ class ZerodhaTradesController extends Controller
             }
         }
 
-        $list = $orders->map(function ($o) use ($fills) {
+        // orders already applied to a portfolio bucket (the "Adjusted" badge)
+        $adjusted = [];
+        $keys = $orders->map(fn ($o) => $o->exchange . '|' . substr((string) $o->trade_date, 0, 10) . '|' . $o->symbol . '|' . $o->trade_type . '|' . $o->order_key)->all();
+        if ($keys) foreach (PortfolioAdjustment::whereIn('order_key', $keys)->whereNull('undone_at')->get() as $a) $adjusted[$a->order_key] = self::adjustmentRow($a);
+
+        $list = $orders->map(function ($o) use ($fills, $adjusted) {
             $date = substr((string) $o->trade_date, 0, 10);
             $key  = $o->exchange . '|' . $date . '|' . $o->symbol . '|' . $o->trade_type . '|' . $o->order_key;
             return [
@@ -91,7 +99,7 @@ class ZerodhaTradesController extends Controller
                 'exchange' => $o->exchange, 'symbol' => $o->symbol, 'isin' => $o->isin, 'side' => $o->trade_type,
                 'qty' => (int) $o->qty, 'avg_price' => $o->qty > 0 ? round($o->value / $o->qty, 2) : 0, 'value' => round((float) $o->value, 2),
                 'fills' => (int) $o->fills, 'order_id' => $o->order_id, 'source' => $o->source, 'product' => $o->product,
-                'fill_list' => $fills[$key] ?? [],
+                'fill_list' => $fills[$key] ?? [], 'adjusted' => $adjusted[$key] ?? null,
             ];
         })->values();
 
@@ -104,6 +112,8 @@ class ZerodhaTradesController extends Controller
             'per_page' => self::PER_PAGE,
             'summary' => self::summary($filtered()),
             'imports' => self::imports(),
+            'buckets' => PortfolioBucket::orderBy('sort_order')->orderBy('name')->get(['id', 'name']),
+            'log'     => PortfolioAdjustment::orderByDesc('id')->limit(100)->get()->map(fn ($a) => self::adjustmentRow($a))->all(),
         ], 200);
     }
 
@@ -221,5 +231,54 @@ class ZerodhaTradesController extends Controller
         $n = ZerodhaTrades::undo($import);
 
         return $this->ok("Import undone — {$n} execution" . ($n === 1 ? '' : 's') . ' removed');
+    }
+
+    // ─── API: apply an order to a portfolio bucket (and undo it) ─────────────
+
+    private static function adjustmentRow(PortfolioAdjustment $a): array
+    {
+        return [
+            'id' => $a->id, 'order_key' => $a->order_key, 'symbol' => $a->symbol, 'exchange' => $a->exchange, 'side' => $a->side, 'trade_date' => substr((string) $a->trade_date, 0, 10),
+            'qty' => (int) $a->quantity, 'price' => (float) $a->price, 'bucket' => $a->bucket_name,
+            'before_qty' => (int) $a->before_qty, 'before_avg' => (float) $a->before_avg, 'after_qty' => (int) $a->after_qty, 'after_avg' => (float) $a->after_avg,
+            'created' => (bool) $a->holding_created, 'removed' => (bool) $a->holding_removed,
+            'at' => $a->created_at ? substr((string) $a->created_at, 0, 16) : null, 'undone_at' => $a->undone_at ? substr((string) $a->undone_at, 0, 16) : null,
+        ];
+    }
+
+    /** What applying this order to this bucket would do: the holding now, and after. Changes nothing. */
+    public function portfolioPreview(Request $request)
+    {
+        User::AuthenticateUser($request->header('apiToken'));
+
+        $validator = Validator::make($request->all(), ['key' => 'required|string|max:150', 'bucket_id' => 'required|integer']);
+        if (!$validator->passes()) return $this->fail($validator->errors()->first());
+
+        $p = PortfolioAdjust::plan((string) $request->key, (int) $request->bucket_id);
+        if (!$p['ok']) return $this->fail($p['message']);
+
+        return $this->ok('ok', ['order' => $p['order'], 'before' => $p['before'], 'after' => $p['after'], 'created' => $p['created'], 'removed' => $p['removed']]);
+    }
+
+    public function portfolioApply(Request $request)
+    {
+        User::AuthenticateUser($request->header('apiToken'));
+
+        $validator = Validator::make($request->all(), ['key' => 'required|string|max:150', 'bucket_id' => 'required|integer']);
+        if (!$validator->passes()) return $this->fail($validator->errors()->first());
+
+        $r = PortfolioAdjust::apply((string) $request->key, (int) $request->bucket_id);
+        return $r['ok'] ? $this->ok($r['message']) : $this->fail($r['message']);
+    }
+
+    public function portfolioUndo(Request $request)
+    {
+        User::AuthenticateUser($request->header('apiToken'));
+
+        $validator = Validator::make($request->all(), ['id' => 'required|integer']);
+        if (!$validator->passes()) return $this->fail($validator->errors()->first());
+
+        $r = PortfolioAdjust::undo((int) $request->id);
+        return $r['ok'] ? $this->ok($r['message']) : $this->fail($r['message']);
     }
 }
