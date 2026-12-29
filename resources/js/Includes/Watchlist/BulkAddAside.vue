@@ -62,6 +62,11 @@ const submit = handleSubmit(() => {
                 {{ result.added }} added<span v-if="result.skipped.length">, {{ result.skipped.length }} skipped</span>
             </div>
 
+            <div v-if="result.companies_created && result.companies_created.length" class="text-muted" style="font-size:12.5px">
+                <i class="bi bi-building-add"></i> {{ result.companies_created.length }} new {{ result.companies_created.length === 1 ? 'company was' : 'companies were' }} added to Companies:
+                <span class="mono">{{ result.companies_created.slice(0, 15).join(', ') }}<template v-if="result.companies_created.length > 15"> …</template></span>
+            </div>
+
             <div v-if="result.skipped.length">
                 <p class="aside-section-title">Skipped</p>
                 <table class="table table-sm mb-0">

@@ -16,6 +16,7 @@ use App\Models\PortfolioHolding;
 use App\Models\PortfolioNotMapped;
 use App\Models\PortfolioRemoval;
 use App\Models\ChartView;
+use App\Services\CompanyEditor;
 use App\Services\KiteService;
 use PhpOffice\PhpSpreadsheet\Spreadsheet;
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
@@ -75,6 +76,7 @@ class PortfolioController extends Controller
                 'bucket_name'    => $bucket_names[$h->bucket_id] ?? '—',
                 'com_id'         => $h->com_id,
                 'symbol'         => $h->company->symbol,
+                'name'           => $h->company->name,
                 'zerodha_symbol' => $h->company->zerodha_symbol,
                 'exchange'       => $h->company->exchange,
                 'instrument_token' => $h->company->instrument_token ? (int) $h->company->instrument_token : null,
@@ -305,11 +307,9 @@ class PortfolioController extends Controller
     {
         User::AuthenticateUser($request->header('apiToken'));
 
-        $symbol = strtoupper(trim((string) $request->symbol));
-
-        $validator = Validator::make(array_merge($request->all(), ['symbol' => $symbol]), [
+        $validator = Validator::make($request->all(), [
             'bucket_id'      => 'required|integer|exists:portfolio_buckets,id',
-            'symbol'         => ['required', 'string', 'max:50'],
+            'symbol'         => 'required_without_all:id,com_id|nullable|string|max:50',
             'zerodha_symbol' => 'nullable|string|max:50',
             'exchange'       => 'nullable|in:NSE,BSE',
             'quantity'       => 'required|integer|min:0',
@@ -326,19 +326,27 @@ class PortfolioController extends Controller
             return Response::json(['success' => false, 'message' => 'Stock not found'], 200);
         }
 
-        $zerodha = strtoupper(trim((string) $request->zerodha_symbol));
-
-        // the company is the central record (zerodha symbol + token live there); an unknown symbol is added as a new company
-        $company = Company::resolve($symbol, $request->exchange ?: 'NSE');
+        // ADD: the stock is a company — picked from the dropdown (com_id) or typed; a symbol that is not a company yet is created only after
+        // the user confirmed it (create_company = 1). EDIT: symbol / exchange / Zerodha symbol / name are the COMPANY's details, so they change
+        // the company itself (shared by every bucket and watchlist that holds it); the row keeps pointing at the same company.
+        if ($holding->exists) {
+            $company = $holding->company;
+            if ($request->has('symbol')) {
+                $err = CompanyEditor::update($company, $request->only(['symbol', 'exchange', 'zerodha_symbol', 'name']));
+                if ($err) return Response::json(['success' => false, 'message' => $err], 200);
+            }
+        } else {
+            $pick = CompanyEditor::forAdd($request);
+            if ($pick['error'])   return Response::json(['success' => false, 'message' => $pick['error']], 200);
+            if ($pick['confirm']) return Response::json(['success' => false, 'needs_confirm' => true, 'message' => $pick['confirm']], 200);
+            $company = $pick['company'];
+            // a Zerodha symbol typed for a brand-new company is kept on it; an existing company keeps its own
+            if ($company->wasRecentlyCreated && trim((string) $request->zerodha_symbol) !== '') CompanyEditor::update($company, ['zerodha_symbol' => $request->zerodha_symbol]);
+        }
 
         $duplicate = PortfolioHolding::where('bucket_id', $request->bucket_id)->where('com_id', $company->id)->when($request->id, fn ($q) => $q->where('id', '!=', $request->id))->exists();
         if ($duplicate) {
             return Response::json(['success' => false, 'message' => 'This symbol already exists in the selected bucket'], 200);
-        }
-
-        // a different Zerodha symbol was typed → the company now trades under that name; forget the old token, it is re-captured with the next LTP fetch
-        if ($zerodha !== '' && $company->zerodha_symbol !== $zerodha) {
-            $company->update(['zerodha_symbol' => $zerodha, 'instrument_token' => null]);
         }
 
         $holding->bucket_id      = $request->bucket_id;

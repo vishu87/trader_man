@@ -7,6 +7,7 @@ use App\Http\Controllers\UserController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\PortfolioController;
 use App\Http\Controllers\WatchlistController;
+use App\Http\Controllers\CompaniesController;
 use App\Http\Controllers\ChartsController;
 use App\Http\Controllers\TradeSignalsController;
 use App\Http\Controllers\TradesController;
@@ -31,6 +32,7 @@ Route::middleware('auth')->group(function () {
 
     Route::get('/portfolio', [PortfolioController::class, 'index']);
     Route::get('/watchlist', [WatchlistController::class, 'index']);
+    Route::get('/companies', [CompaniesController::class, 'index']);
     Route::get('/charts', [ChartsController::class, 'index']);
     Route::get('/trade-signals', [TradeSignalsController::class, 'index']);
     Route::get('/trades', [TradesController::class, 'index']);

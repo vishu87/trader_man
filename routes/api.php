@@ -5,6 +5,7 @@ use App\Http\Controllers\UserController;
 use App\Http\Controllers\PortfolioController;
 use App\Http\Controllers\DashboardController;
 use App\Http\Controllers\WatchlistController;
+use App\Http\Controllers\CompaniesController;
 use App\Http\Controllers\ChartsController;
 use App\Http\Controllers\SettingsController;
 use App\Http\Controllers\TradeController;
@@ -32,6 +33,12 @@ Route::prefix('/portfolio')->group(function () {
     Route::post('/upload',              [PortfolioController::class, 'upload']);
     Route::post('/not-mapped/shift',    [PortfolioController::class, 'notMappedShift']);
     Route::post('/removal/delete',      [PortfolioController::class, 'removalDelete']);
+});
+
+Route::prefix('/companies')->group(function () {
+    Route::post('/list',   [CompaniesController::class, 'list']);
+    Route::post('/search', [CompaniesController::class, 'search']);
+    Route::post('/save',   [CompaniesController::class, 'save']);
 });
 
 Route::prefix('/watchlist')->group(function () {

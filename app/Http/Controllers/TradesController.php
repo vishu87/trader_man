@@ -12,6 +12,7 @@ use App\Models\Company;
 use App\Models\Trade;
 use App\Models\TradeAction;
 use App\Models\ZerodhaTrade;
+use App\Services\CompanyEditor;
 use App\Services\KiteService;
 use App\Services\TradeLedger;
 
@@ -135,7 +136,7 @@ class TradesController extends Controller
 
         $validator = Validator::make($request->all(), [
             'id'        => 'nullable|integer',
-            'symbol'    => 'required_without:id|nullable|string|max:50',
+            'symbol'    => 'required_without_all:id,com_id|nullable|string|max:50',
             'exchange'  => 'nullable|in:NSE,BSE',
             'notes'     => 'nullable|string|max:500',
             'qty'       => 'nullable|integer|min:1',
@@ -153,13 +154,12 @@ class TradesController extends Controller
             return $this->ok('Saved');
         }
 
-        $exchange = $request->exchange ?: 'NSE';
-        $symbol   = strtoupper(trim($request->symbol));
-        if (!preg_match('/^[A-Z0-9&\-\._ ]{1,50}$/', $symbol)) return $this->fail('That does not look like a trading symbol');
-
-        $company = Company::resolve($symbol, $exchange);   // a stock we have not seen yet becomes a new company
+        $pick = CompanyEditor::forAdd($request);   // the picked company, or a typed one; a new symbol is only added after the user confirmed
+        if ($pick['error'])   return $this->fail($pick['error']);
+        if ($pick['confirm']) return Response::json(['success' => false, 'needs_confirm' => true, 'message' => $pick['confirm']], 200);
+        $company = $pick['company'];
         if (Trade::where('com_id', $company->id)->where('status', 'active')->exists()) {
-            return $this->fail("{$exchange}:{$symbol} already has an active trade — add its buys and sells there, or archive it first");
+            return $this->fail("{$company->exchange}:{$company->symbol} already has an active trade — add its buys and sells there, or archive it first");
         }
 
         $hasFirst = $request->filled('qty') || $request->filled('price');
@@ -182,7 +182,7 @@ class TradesController extends Controller
             return $trade;
         });
 
-        return $this->ok("{$symbol} added", ['id' => $trade->id]);
+        return $this->ok("{$company->symbol} added", ['id' => $trade->id]);
     }
 
     /**

@@ -2382,3 +2382,54 @@ tr.trade-detail-row > td {
 .pa-preview .pa-after td {
   font-weight: 600;
 }
+
+.company-picker {
+  position: relative;
+}
+
+.company-picker-busy {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  width: 14px;
+  height: 14px;
+  color: var(--text-muted, #8a94a6);
+}
+
+.company-picker-list {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: 100%;
+  z-index: 30;
+  margin-top: 2px;
+  max-height: 280px;
+  overflow-y: auto;
+  background: #fff;
+  border: 1px solid var(--border, #dfe3ea);
+  border-radius: 8px;
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.12);
+}
+
+.company-picker-item {
+  display: block;
+  width: 100%;
+  padding: 8px 12px;
+  text-align: left;
+  background: none;
+  border: 0;
+  border-bottom: 1px solid #f0f2f6;
+  font-size: 13px;
+}
+.company-picker-item:last-child {
+  border-bottom: 0;
+}
+.company-picker-item:hover {
+  background: #f5f7fb;
+}
+
+.company-picker-none {
+  padding: 10px 12px;
+  font-size: 12.5px;
+  color: #6b7280;
+}

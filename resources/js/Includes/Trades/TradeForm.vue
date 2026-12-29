@@ -1,7 +1,8 @@
 <script setup>
 import { ref, watch } from 'vue';
 import { useForm } from 'vee-validate';
-import DBService from '@/Service/Utils/DBService.js';
+import { postWithCompanyConfirm } from '@/Service/Utils/CompanyConfirm.js';
+import CompanyPicker from '@/Includes/Companies/CompanyPicker.vue';
 import { todayString } from '@/Service/Utils/Format.js';
 
 // Add a trade: pick the stock, optionally record the first buy right away. Further buys and sells are added from the trade's row.
@@ -26,7 +27,7 @@ watch(() => props.show, (val) => {
     if (!val) return;
     resetForm();
     error.value = '';
-    model.value = { symbol: '', exchange: 'NSE', notes: '', qty: '', price: '', charges: '', action_date: todayString() };
+    model.value = { com_id: null, symbol: '', exchange: 'NSE', notes: '', qty: '', price: '', charges: '', action_date: todayString() };
 });
 
 const submit = handleSubmit(() => {
@@ -34,9 +35,11 @@ const submit = handleSubmit(() => {
     const m = model.value;
     if ((m.qty === '') !== (m.price === '')) { error.value = 'For a first buy enter both the quantity and the price, or leave both empty'; return; }
 
+    if (!(m.symbol || '').trim()) { error.value = 'Pick or type a stock'; return; }
     loading.value = true;
-    DBService.postData('/api/trades/save', m).then((data) => {
+    postWithCompanyConfirm('/api/trades/save', m).then((data) => {
         loading.value = false;
+        if (data.cancelled) return;
         if (data.success) {
             emit('saved', data);
             emit('close');
@@ -53,8 +56,7 @@ const submit = handleSubmit(() => {
             <div v-if="error" class="trade-note warn mb-3" style="margin-top:0">{{ error }}</div>
 
             <div class="row g-3">
-                <FormInput label="Symbol" name="symbol" :req="true" v-model="model.symbol" cls="col-md-8" placeholder="e.g. INFY" :disabled="loading" />
-                <FormSelect label="Exchange" name="exchange" :req="true" cls="col-md-4" v-model="model.exchange" :options="exchangeOptions" :disabled="loading" />
+                <CompanyPicker v-model:symbol="model.symbol" v-model:exchange="model.exchange" v-model:com-id="model.com_id" :disabled="loading" />
 
                 <div class="col-12 trade-sub" style="margin-top:6px">First buy (optional)</div>
                 <FormInput label="Quantity" name="qty" type="number" v-model="model.qty" cls="col-6" :disabled="loading" />

@@ -17,6 +17,7 @@ use App\Models\PortfolioHolding;
 use App\Models\AppSetting;
 use App\Models\ChartView;
 use App\Models\Trade;
+use App\Services\CompanyEditor;
 use App\Services\KiteService;
 use App\Services\NseIpoCsvImporter;
 
@@ -91,6 +92,7 @@ class WatchlistController extends Controller
                 'com_id'           => $co->id,
                 'symbol'           => $co->symbol,
                 'name'             => $co->name,                                    // set by the IPO job
+                'zerodha_symbol'   => $co->zerodha_symbol,
                 'listing_date'     => $co->listing_date?->toDateString(),           // Y-m-d, or null
                 'exchange'         => $co->exchange,
                 'instrument_token' => $co->instrument_token ? (int) $co->instrument_token : null,
@@ -167,21 +169,24 @@ class WatchlistController extends Controller
 
     // ─── API: Items ──────────────────────────────────────────────────────────
 
+    /**
+     * Add a symbol to a watchlist, or edit a row.
+     * ADD: the stock is a company — picked from the dropdown (com_id) or typed. A symbol that is not a company yet is only created after the user
+     *      confirmed it (create_company = 1); until then the answer is needs_confirm.
+     * EDIT: symbol / exchange / Zerodha symbol / name are the COMPANY's details, so they change the company itself (every watchlist and
+     *      portfolio bucket that holds it shows the change). The row keeps pointing at the same company.
+     */
     public function itemSave(Request $request)
     {
         User::AuthenticateUser($request->header('apiToken'));
 
-        $symbol = $this->cleanSymbol($request->symbol);
-
-        $validator = Validator::make(array_merge($request->all(), ['symbol' => $symbol]), [
+        $validator = Validator::make($request->all(), [
             'watchlist_id' => 'required|integer|exists:watchlists,id',
-            'symbol'       => ['required', 'string', 'max:50', 'regex:' . $this->symbolPattern()],
+            'symbol'       => 'required_without_all:id,com_id|nullable|string|max:50',
             'exchange'     => 'nullable|in:NSE,BSE',
             'buy_price'    => 'nullable|numeric|min:0',
             'stop_loss'    => 'nullable|numeric|min:0',
             'follow'       => 'nullable|in:0,1',
-        ], [
-            'symbol.regex'  => 'Symbol can only contain letters, numbers and & - . _ (and spaces)',
         ]);
         if (!$validator->passes()) {
             return Response::json(['success' => false, 'message' => $validator->errors()->first()], 200);
@@ -199,8 +204,18 @@ class WatchlistController extends Controller
             return Response::json(['success' => false, 'message' => 'Symbol not found'], 200);
         }
 
-        // the company is the central record: an unknown symbol is added as a new company (its token is captured with the next LTP fetch)
-        $company = Company::resolve($symbol, $request->exchange ?: 'NSE');
+        if ($item->exists) {
+            $company = $item->company;
+            if ($request->has('symbol')) {
+                $err = CompanyEditor::update($company, $request->only(['symbol', 'exchange', 'zerodha_symbol', 'name']));
+                if ($err) return Response::json(['success' => false, 'message' => $err], 200);
+            }
+        } else {
+            $pick = CompanyEditor::forAdd($request);
+            if ($pick['error'])   return Response::json(['success' => false, 'message' => $pick['error']], 200);
+            if ($pick['confirm']) return Response::json(['success' => false, 'needs_confirm' => true, 'message' => $pick['confirm']], 200);
+            $company = $pick['company'];
+        }
 
         $duplicate = WatchlistItem::where('watchlist_id', $request->watchlist_id)->where('com_id', $company->id)->when($request->id, fn ($q) => $q->where('id', '!=', $request->id))->exists();
         if ($duplicate) {
@@ -407,8 +422,9 @@ class WatchlistController extends Controller
 
         $added   = 0;
         $skipped = [];   // [['line' => ..., 'reason' => ...]]
+        $created = [];   // symbols that were not companies yet and were added as new ones
 
-        DB::transaction(function () use ($lines, $request, $default_exchange, &$existing, &$added, &$skipped) {
+        DB::transaction(function () use ($lines, $request, $default_exchange, &$existing, &$added, &$skipped, &$created) {
             foreach ($lines as $line) {
                 $parts  = array_map('trim', preg_split('/[,\t]/', $line));
                 $symbol = $this->cleanSymbol($parts[0]);
@@ -444,6 +460,7 @@ class WatchlistController extends Controller
                 }
 
                 // an unknown symbol becomes a new company
+                if (!Company::lookup($symbol, $exchange)) $created[] = $key;
                 WatchlistItem::create([
                     'watchlist_id' => $request->watchlist_id, 'com_id' => Company::idFor($symbol, $exchange),
                     'buy_price' => $buy, 'stop_loss' => $sl, 'follow' => $request->follow ? 1 : 0,
@@ -458,6 +475,7 @@ class WatchlistController extends Controller
             'message' => "{$added} added, " . count($skipped) . ' skipped',
             'added'   => $added,
             'skipped' => $skipped,
+            'companies_created' => $created,
         ], 200);
     }
 

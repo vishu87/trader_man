@@ -1,7 +1,8 @@
 <script setup>
 import { ref, watch } from 'vue';
 import { useForm } from 'vee-validate';
-import DBService from '@/Service/Utils/DBService.js';
+import { postWithCompanyConfirm } from '@/Service/Utils/CompanyConfirm.js';
+import CompanyPicker from '@/Includes/Companies/CompanyPicker.vue';
 
 const props = defineProps({
     show:              { type: Boolean, required: true },
@@ -41,6 +42,7 @@ watch(() => props.show, (val) => {
             bucket_id:      props.holding.bucket_id,
             symbol:         props.holding.symbol,
             zerodha_symbol: props.holding.zerodha_symbol,
+            name:           props.holding.name || '',
             exchange:       props.holding.exchange,
             quantity:       props.holding.quantity,
             avg_price:      props.holding.avg_price,
@@ -49,6 +51,7 @@ watch(() => props.show, (val) => {
         }
         : {
             bucket_id:      props.default_bucket_id || '',
+            com_id:         null,
             symbol:         '',
             zerodha_symbol: '',
             exchange:       'NSE',
@@ -60,9 +63,11 @@ watch(() => props.show, (val) => {
 });
 
 const submit = handleSubmit(() => {
+    if (!props.holding && !(model.value.symbol || '').trim()) { alert('Pick or type a stock'); return; }
     loading.value = true;
-    DBService.postData('/api/portfolio/holding/save', model.value).then((data) => {
+    postWithCompanyConfirm('/api/portfolio/holding/save', model.value).then((data) => {
         loading.value = false;
+        if (data.cancelled) return;
         if (data.success) {
             emit('saved');
             emit('close');
@@ -89,15 +94,16 @@ const submit = handleSubmit(() => {
                     v-model="model.bucket_id" :options="buckets" opt_id="id" opt_name="name"
                     :disabled="loading"
                 />
-                <FormInput label="Symbol" name="symbol" :req="true" v-model="model.symbol" cls="col-12" :disabled="loading" />
-                <FormInput
-                    label="Zerodha Symbol" name="zerodha_symbol" v-model="model.zerodha_symbol"
-                    placeholder="Same as Symbol if left blank" cls="col-md-8" :disabled="loading"
-                />
-                <FormSelect
-                    label="Exchange" name="exchange" :req="true" cls="col-md-4"
-                    v-model="model.exchange" :options="exchangeOptions" :disabled="loading"
-                />
+                <!-- add: pick a company (or type a new one) · edit: these ARE the company's details, shared everywhere it is used -->
+                <CompanyPicker v-if="!holding" v-model:symbol="model.symbol" v-model:exchange="model.exchange" v-model:com-id="model.com_id" :disabled="loading" />
+                <template v-else>
+                    <div class="col-12 trade-sub" style="margin-top:0">Company <span class="text-muted fw-normal">— shared by every bucket and watchlist that holds it</span></div>
+                    <FormInput label="Symbol" name="symbol" :req="true" v-model="model.symbol" cls="col-md-8" :disabled="loading" />
+                    <FormSelect label="Exchange" name="exchange" :req="true" cls="col-md-4" v-model="model.exchange" :options="exchangeOptions" :disabled="loading" />
+                    <FormInput label="Zerodha Symbol" name="zerodha_symbol" v-model="model.zerodha_symbol" placeholder="Same as Symbol if left blank" cls="col-md-6" :disabled="loading" />
+                    <FormInput label="Company Name" name="name" v-model="model.name" cls="col-md-6" :disabled="loading" />
+                    <div class="col-12 trade-sub">This holding</div>
+                </template>
                 <FormSelect
                     label="Type" name="is_tracking" :req="true" cls="col-12"
                     v-model="model.is_tracking" :options="typeOptions" :disabled="loading"
