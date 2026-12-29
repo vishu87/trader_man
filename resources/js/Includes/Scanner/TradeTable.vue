@@ -61,7 +61,7 @@ const total = computed(() => rows.value.reduce((s, t) => s + t.net, 0));
                     <tr v-for="t in rows" :key="t.symbol + t.entry_at">
                         <td class="text-nowrap">{{ fmtDate(t.orig_signal_at || t.signal_at) }}<div class="cell-secondary mono" style="margin:0">{{ hm(t.orig_signal_at || t.signal_at) }}<template v-if="t.signals > 1 && !t.orig_signal_at"> · #{{ t.signals }}</template></div>
                             <div v-if="t.orig_signal_at" class="cell-secondary mono" style="margin:0" title="Waited for a good entry">→ {{ hm(t.signal_at) }} · waited {{ waited(t) }}</div></td>
-                        <td><span class="cell-primary mono">{{ t.symbol }}</span><button class="ls-chart-btn" title="View the chart of the day with this trade on it" @click="emit('chart', t)"><i class="bi bi-graph-up"></i></button><div class="cell-secondary">{{ t.cap }}</div></td>
+                        <td><SymbolLink class="cell-primary mono" :symbol="t.symbol" :exchange="t.exchange" /><button class="ls-chart-btn" title="View the chart of the day with this trade on it" @click="emit('chart', t)"><i class="bi bi-graph-up"></i></button><div class="cell-secondary">{{ t.cap }}</div></td>
                         <td class="text-nowrap">
                             <div v-for="(tr, i) in t.tranches" :key="i" class="mono" style="font-size:12px">{{ fmtDate(tr.at).slice(0, 6) }} {{ hm(tr.at) }} · {{ fmtNum(tr.qty) }} @ {{ fmtPrice(tr.price) }}</div>
                         </td>

@@ -118,7 +118,7 @@ def com_id(db, exchange, symbol):
 
 
 def get_symbols(db):
-    """{(exchange, zerodha_symbol): instrument_token or None} — the companies used by holdings, watchlists, live paper trades and active trades."""
+    """{(exchange, zerodha_symbol): instrument_token or None} — the companies used by holdings, watchlists, live paper trades and trades."""
     cur = db.cursor()
     cur.execute(
         """
@@ -126,7 +126,7 @@ def get_symbols(db):
         WHERE c.id IN (SELECT com_id FROM portfolio_holdings)
            OR c.id IN (SELECT com_id FROM watchlist_items)
            OR c.id IN (SELECT com_id FROM paper_trades WHERE status IN ('pending', 'open'))
-           OR c.id IN (SELECT com_id FROM trades WHERE status = 'active')
+           OR c.id IN (SELECT com_id FROM trades)
         """
     )
     symbols = {}

@@ -8,15 +8,15 @@ import ChartPopup from '@/Includes/Charts/ChartPopup.vue';
 import { useCandleSync } from '@/Service/Utils/CandleSync.js';
 
 // Real trades: a stock, and every buy and sell you made in it. What is still held is valued at the live price (unrealised);
-// what was sold is realised. Active trades are the ones you are in; archived ones are done with.
+// what was sold is realised. Trades are grouped in buckets you create (a stock can be in a bucket once).
 const loading  = ref(false);
 const loaded   = ref(false);
 const trades   = ref([]);
 const summary  = ref({});
-const archivedSummary = ref({});
+const buckets  = ref([]);
 const ltpError = ref(null);
 
-const tab    = ref('active');       // 'active' | 'archived'
+const tab    = ref('all');          // 'all' | a bucket id
 const search = ref('');
 const open   = ref({});             // trade id → its buys and sells are expanded
 
@@ -31,21 +31,24 @@ function fetchData(refresh = false) {
         if (!data.success) { alert(data.message); return; }
         trades.value  = data.trades;
         summary.value = data.summary;
-        archivedSummary.value = data.archived_summary;
+        buckets.value = data.buckets;
+        if (tab.value !== 'all' && !buckets.value.some(b => b.id === tab.value)) tab.value = 'all';
         ltpError.value = data.ltp_error;
     });
 }
 
 onMounted(() => { fetchData(); candleSync.resume(); });
 
-// Sync candles for the ACTIVE trades only (forced; just the days after the last stored one, so a few seconds) — to look at today's
+// Sync candles for the trades only (forced; just the days after the last stored one, so a few seconds) — to look at today's
 // candle between the full runs. The prices and profit on this page refresh when it is done.
 const candleSync = useCandleSync(() => fetchData(true));
-const activeCount = computed(() => trades.value.filter(t => t.status === 'active').length);
+const activeCount = computed(() => tradeCount.value);
+const tradeCount = computed(() => trades.value.length);
 
 // ─── Showing ─────────────────────────────────────────────────────────
 
-const count = (status) => trades.value.filter(t => t.status === status).length;
+const currentBucket = computed(() => buckets.value.find(b => b.id === tab.value) || null);
+const bucketName = (id) => (buckets.value.find(b => b.id === id) || {}).name || '';
 
 function sort(col) {
     if (sortBy.value === col) sortDir.value = sortDir.value === 'asc' ? 'desc' : 'asc';
@@ -55,7 +58,7 @@ const sortIcon = (col) => sortBy.value !== col ? 'bi-arrow-down-up' : (sortDir.v
 
 const rows = computed(() => {
     const q = search.value.trim().toLowerCase();
-    const list = trades.value.filter(t => t.status === tab.value && (!q || t.symbol.toLowerCase().includes(q)));
+    const list = trades.value.filter(t => (tab.value === 'all' || t.bucket_id === tab.value) && (!q || t.symbol.toLowerCase().includes(q)));
     const dir = sortDir.value === 'asc' ? 1 : -1;
     // nulls (no price yet) always sink to the bottom
     return list.sort((a, b) => {
@@ -66,7 +69,7 @@ const rows = computed(() => {
     });
 });
 
-const stats = computed(() => tab.value === 'active' ? summary.value : archivedSummary.value);
+const stats = computed(() => currentBucket.value ? currentBucket.value.summary : summary.value);
 const money = (v) => v === null || v === undefined ? '—' : (v < 0 ? '−' : v > 0 ? '+' : '') + '₹' + fmtNum(Math.abs(v), 0);
 
 // ─── Forms ───────────────────────────────────────────────────────────
@@ -86,26 +89,52 @@ function openAction(trade, side = 'buy', action = null) {
 }
 
 function onTradeSaved(res) {
-    tab.value = 'active';
+    if (res && res.bucket_id) tab.value = res.bucket_id;
     fetchData().then(() => { if (res && res.id) open.value[res.id] = true; });
 }
 
 // ─── Trade actions ───────────────────────────────────────────────────
 
-function setStatus(t, status) {
-    DBService.postData('/api/trades/status', { id: t.id, status }).then((data) => {
+function moveTo(t, bucketId) {
+    if (!bucketId) return;
+    DBService.postData('/api/trades/move', { id: t.id, bucket_id: bucketId }).then((data) => {
         if (!data.success) { alert(data.message); return; }
         fetchData();
     });
 }
 
-function archive(t) {
-    if (t.qty > 0 && !confirm(`${t.symbol} still has ${fmtNum(t.qty)} shares held.\n\nArchive it anyway? You can bring it back to Active any time.`)) return;
-    setStatus(t, 'archived');
+function addBucket() {
+    const name = (prompt('Name of the new bucket') || '').trim();
+    if (!name) return;
+    DBService.postData('/api/trades/bucket/save', { name }).then((data) => {
+        if (!data.success) { alert(data.message); return; }
+        fetchData().then(() => { tab.value = data.id; });
+    });
+}
+
+function renameBucket() {
+    const b = currentBucket.value;
+    if (!b) return;
+    const name = (prompt('Rename the bucket', b.name) || '').trim();
+    if (!name || name === b.name) return;
+    DBService.postData('/api/trades/bucket/save', { id: b.id, name }).then((data) => {
+        if (!data.success) { alert(data.message); return; }
+        fetchData();
+    });
+}
+
+function deleteBucket() {
+    const b = currentBucket.value;
+    if (!b || !confirm(`Delete the ${b.name} bucket?`)) return;
+    DBService.postData('/api/trades/bucket/delete', { id: b.id }).then((data) => {
+        if (!data.success) { alert(data.message); return; }
+        tab.value = 'all';
+        fetchData();
+    });
 }
 
 function removeTrade(t) {
-    if (!confirm(`Delete the ${t.symbol} trade and its ${t.actions.length} buy/sell entr${t.actions.length === 1 ? 'y' : 'ies'}?\n\nThis cannot be undone. (Archive it instead to keep the history.)`)) return;
+    if (!confirm(`Delete the ${t.symbol} trade and its ${t.actions.length} buy/sell entr${t.actions.length === 1 ? 'y' : 'ies'}?\n\nThis cannot be undone. Move it to another bucket instead to keep the history.`)) return;
     DBService.postData('/api/trades/delete', { id: t.id }).then((data) => {
         if (!data.success) { alert(data.message); return; }
         fetchData();
@@ -143,7 +172,7 @@ const COLS = 11;
         @search="(q) => search = q"
     >
         <template #actions>
-            <button class="btn-secondary-sm" :disabled="candleSync.syncing.value || !activeCount" :title="'Fetch the latest candles (today\'s too) for the ' + activeCount + ' symbol' + (activeCount === 1 ? '' : 's') + ' of your active trades only'" @click="candleSync.start('/api/trades/sync')">
+            <button class="btn-secondary-sm" :disabled="candleSync.syncing.value || !activeCount" :title="'Fetch the latest candles (today\'s too) for the ' + activeCount + ' symbol' + (activeCount === 1 ? '' : 's') + ' of your trades only'" @click="candleSync.start('/api/trades/sync')">
                 <span v-if="candleSync.syncing.value" class="spinner-border spinner-border-sm"></span>
                 <i v-else class="bi bi-cloud-download"></i>
                 {{ candleSync.syncing.value ? 'Syncing…' : 'Sync candles' }}
@@ -163,7 +192,7 @@ const COLS = 11;
 
         <div v-if="candleSync.note.value" class="pf-alert" :class="candleSync.noteOk.value ? 'pf-alert-ok' : 'pf-alert-bad'">
             <i class="bi" :class="candleSync.noteOk.value ? 'bi-check-circle-fill' : 'bi-x-circle-fill'"></i>
-            <div class="flex-grow-1">Candle sync (active trades): {{ candleSync.note.value }}</div>
+            <div class="flex-grow-1">Candle sync (trades): {{ candleSync.note.value }}</div>
             <button class="tbl-icon-btn" @click="candleSync.note.value = ''"><i class="bi bi-x-lg"></i></button>
         </div>
         <div v-if="ltpError" class="pf-alert">
@@ -178,7 +207,7 @@ const COLS = 11;
         <!-- Summary -->
         <div class="pf-summary">
             <div class="pf-stat">
-                <div class="pf-stat-label">{{ tab === 'active' ? 'Invested (held)' : 'Still held' }}</div>
+                <div class="pf-stat-label">Invested (held)</div>
                 <div class="pf-stat-value">₹ {{ fmtNum(stats.invested) }}</div>
                 <div class="pf-stat-sub">{{ stats.holding || 0 }} of {{ stats.trades || 0 }} trade{{ stats.trades === 1 ? '' : 's' }} holding shares</div>
             </div>
@@ -207,8 +236,13 @@ const COLS = 11;
         <div class="card-panel">
 
             <div class="pf-tabs">
-                <button class="pf-tab" :class="{ active: tab === 'active' }" @click="tab = 'active'">Active <span class="pf-tab-count">{{ count('active') }}</span></button>
-                <button class="pf-tab" :class="{ active: tab === 'archived' }" @click="tab = 'archived'">Archived <span class="pf-tab-count">{{ count('archived') }}</span></button>
+                <button class="pf-tab" :class="{ active: tab === 'all' }" @click="tab = 'all'">All <span class="pf-tab-count">{{ trades.length }}</span></button>
+                <button v-for="b in buckets" :key="b.id" class="pf-tab" :class="{ active: tab === b.id }" @click="tab = b.id">{{ b.name }} <span class="pf-tab-count">{{ b.count }}</span></button>
+                <button class="pf-tab" title="Create a bucket" @click="addBucket"><i class="bi bi-plus-lg"></i> Bucket</button>
+                <span v-if="currentBucket" class="ms-auto d-flex gap-1 align-items-center">
+                    <button class="tbl-icon-btn" title="Rename this bucket" @click="renameBucket"><i class="bi bi-pencil"></i></button>
+                    <button class="tbl-icon-btn tbl-icon-btn-danger" title="Delete this bucket (only when it is empty)" @click="deleteBucket"><i class="bi bi-trash"></i></button>
+                </span>
             </div>
 
             <div class="table-responsive">
@@ -235,8 +269,8 @@ const COLS = 11;
                         <tr v-else-if="!rows.length">
                             <td :colspan="COLS" class="text-center py-5 text-muted">
                                 <template v-if="search">No trades match your search</template>
-                                <template v-else-if="tab === 'active'">No active trades. Use “Add Trade”, then record your buys and sells.</template>
-                                <template v-else>Nothing archived yet.</template>
+                                <template v-else-if="tab === 'all'">No trades yet. Use “Add Trade”, then record your buys and sells.</template>
+                                <template v-else>Nothing in this bucket yet.</template>
                             </td>
                         </tr>
 
@@ -248,7 +282,8 @@ const COLS = 11;
                                     </button>
                                 </td>
                                 <td>
-                                    <button class="btn btn-link p-0 cell-primary mono text-start" style="text-decoration:none" title="Open the charts" @click="openChart(t)">{{ t.symbol }}</button>
+                                    <SymbolLink class="cell-primary mono" :symbol="t.symbol" :exchange="t.exchange" :com-id="t.com_id" />
+                                    <span v-if="tab === 'all'" class="status-chip chip-neutral ms-1" style="font-size:10px">{{ bucketName(t.bucket_id) }}</span>
                                     <div class="cell-secondary mono" :class="{ 'text-primary': t.exchange !== 'NSE' }">{{ t.exchange }}<template v-if="t.first_date"> · since {{ fmtDate(t.first_date) }}</template></div>
                                     <div v-if="t.notes" class="cell-secondary" style="white-space:normal;max-width:220px">{{ t.notes }}</div>
                                 </td>
@@ -288,13 +323,13 @@ const COLS = 11;
                                     <span v-else class="status-chip chip-green">Holding</span>
                                 </td>
                                 <td class="text-end text-nowrap">
-                                    <template v-if="t.status === 'active'">
-                                        <button class="tbl-icon-btn me-1" title="Record a buy" @click="openAction(t, 'buy')"><i class="bi bi-plus-lg"></i></button>
-                                        <button class="tbl-icon-btn me-1" :disabled="!t.qty" :title="t.qty ? 'Record a sell' : 'Nothing held to sell'" @click="openAction(t, 'sell')"><i class="bi bi-dash-lg"></i></button>
-                                    </template>
+                                    <button class="tbl-icon-btn me-1" title="Record a buy" @click="openAction(t, 'buy')"><i class="bi bi-plus-lg"></i></button>
+                                    <button class="tbl-icon-btn me-1" :disabled="!t.qty" :title="t.qty ? 'Record a sell' : 'Nothing held to sell'" @click="openAction(t, 'sell')"><i class="bi bi-dash-lg"></i></button>
                                     <button class="tbl-icon-btn me-1" title="Open the charts" @click="openChart(t)"><i class="bi bi-bar-chart-line"></i></button>
-                                    <button v-if="t.status === 'active'" class="tbl-icon-btn me-1" :class="{ 'fib-on': t.qty === 0 && t.actions.length }" :title="t.qty === 0 && t.actions.length ? 'Fully sold — archive it' : 'Archive'" @click="archive(t)"><i class="bi bi-archive"></i></button>
-                                    <button v-else class="tbl-icon-btn me-1" title="Bring back to Active" @click="setStatus(t, 'active')"><i class="bi bi-arrow-counterclockwise"></i></button>
+                                    <select v-if="buckets.length > 1" class="form-select form-select-sm d-inline-block me-1" style="width:auto;max-width:120px" title="Move to another bucket" @change="moveTo(t, +$event.target.value); $event.target.value = ''">
+                                        <option value="">Move…</option>
+                                        <option v-for="b in buckets.filter(x => x.id !== t.bucket_id)" :key="b.id" :value="b.id">{{ b.name }}</option>
+                                    </select>
                                     <button class="tbl-icon-btn tbl-icon-btn-danger" title="Delete the trade" @click="removeTrade(t)"><i class="bi bi-trash"></i></button>
                                 </td>
                             </tr>
@@ -327,7 +362,7 @@ const COLS = 11;
                                     </table>
                                     <div v-else class="text-muted" style="font-size:13px">No buys or sells recorded yet.</div>
 
-                                    <div v-if="t.status === 'active'" class="mt-2 d-flex gap-2">
+                                    <div class="mt-2 d-flex gap-2">
                                         <button class="btn-secondary-sm" @click="openAction(t, 'buy')"><i class="bi bi-plus-lg"></i> Buy</button>
                                         <button class="btn-secondary-sm" :disabled="!t.qty" @click="openAction(t, 'sell')"><i class="bi bi-dash-lg"></i> Sell</button>
                                     </div>
@@ -340,7 +375,7 @@ const COLS = 11;
         </div>
     </div>
 
-    <TradeForm :show="showTradeForm" @close="showTradeForm = false" @saved="onTradeSaved" />
+    <TradeForm :show="showTradeForm" :buckets="buckets" :bucket-id="currentBucket ? currentBucket.id : null" @close="showTradeForm = false" @saved="onTradeSaved" />
     <ActionForm :show="showAction" :trade="actionTrade" :action="actionEdit" :side="actionSide" @close="showAction = false" @saved="fetchData()" />
     <ChartPopup :show="showChartPopup" :items="popupItems" :start-index="popupStart" @close="showChartPopup = false" />
 </template>

@@ -315,7 +315,7 @@ const COLS = 10;
                                 </td>
                                 <td class="text-nowrap">{{ fmtDate(o.date) }}<div v-if="o.time" class="cell-secondary mono" style="margin:0">{{ o.time }}</div></td>
                                 <td>
-                                    <button class="btn btn-link p-0 cell-primary mono text-start" style="text-decoration:none" title="Open the charts" @click="openChart(o)">{{ o.symbol }}</button>
+                                    <SymbolLink class="cell-primary mono" :symbol="o.symbol" :exchange="o.exchange" /><button class="tbl-icon-btn ms-1" title="Open the charts" @click="openChart(o)"><i class="bi bi-bar-chart-line"></i></button>
                                     <div class="cell-secondary mono" :class="{ 'text-primary': o.exchange !== 'NSE' }">{{ o.exchange }}<template v-if="o.isin"> · {{ o.isin }}</template></div>
                                 </td>
                                 <td><span class="status-chip" :class="o.side === 'buy' ? 'chip-green' : 'chip-red'" style="text-transform:uppercase">{{ o.side }}</span></td>
@@ -388,7 +388,7 @@ const COLS = 10;
                             <td class="text-nowrap">{{ a.at }}</td>
                             <td>
                                 <span class="status-chip" :class="a.side === 'buy' ? 'chip-green' : 'chip-red'" style="text-transform:uppercase">{{ a.side }}</span>
-                                <span class="mono fw-semibold ms-1">{{ a.symbol }}</span> <span class="mono">{{ fmtNum(a.qty) }} @ {{ fmtPrice(a.price) }}</span>
+                                <SymbolLink class="mono fw-semibold ms-1" :symbol="a.symbol" :exchange="a.exchange" /> <span class="mono">{{ fmtNum(a.qty) }} @ {{ fmtPrice(a.price) }}</span>
                                 <div class="cell-secondary" style="margin:0">{{ fmtDate(a.trade_date) }}</div>
                             </td>
                             <td>{{ a.bucket }}</td>

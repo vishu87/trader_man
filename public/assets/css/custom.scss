@@ -1498,3 +1498,27 @@ tr.trade-detail-row > td { background: #F8FAFC; padding-top: 10px; padding-botto
     &:hover { background: #f5f7fb; }
 }
 .company-picker-none { padding: 10px 12px; font-size: 12.5px; color: #6b7280; }
+
+// ─── Company details popup + clickable symbols ───────────────────────────────
+.symbol-link {
+    color: inherit; text-decoration: none; cursor: pointer;
+    &:hover { color: var(--bs-primary, #0d6efd); text-decoration: underline; text-underline-offset: 2px; }
+}
+.cd-meta { display: flex; flex-wrap: wrap; gap: 6px; }
+.cd-ratings { display: grid; grid-template-columns: 1fr 1fr 1.3fr; gap: 10px; margin-top: 6px; }
+.cd-rating {
+    border: 1px solid #dfe5ee; border-top: 3px solid #0e7c7b; border-radius: 6px; padding: 8px 12px;
+    &-l { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #6b7686; }
+    &-v { font-size: 28px; font-weight: 600; line-height: 1.15; color: #14284b; font-family: 'IBM Plex Mono', monospace; }
+    &-b { font-size: 12px; color: #6b7686; }
+    &-main { border-top-color: #14284b; background: #f4f7fb; }
+}
+.cd-reviewed { font-size: 12.5px; margin-top: 8px; color: #44505f; }
+.cd-sec { font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: .06em; color: #0e7c7b; margin: 18px 0 6px; padding-bottom: 3px; border-bottom: 1px solid #dfe5ee; }
+.cd-table td { font-size: 13px; padding: 4px 6px; }
+.cd-list { font-size: 13px; padding-left: 18px; margin: 0; li { margin-bottom: 3px; } }
+.cd-score {
+    display: flex; justify-content: space-between; font-size: 13px; padding: 3px 0; border-bottom: 1px dashed #e6ebf2; text-transform: capitalize;
+    b { font-family: 'IBM Plex Mono', monospace; &.chip-green { color: #1a7f4b; } &.chip-amber { color: #b7791f; } &.chip-red { color: #b42318; } &.chip-neutral { color: #6b7686; } }
+}
+.cd-hist { display: flex; gap: 12px; font-size: 12.5px; padding: 3px 0; }

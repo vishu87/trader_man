@@ -33,6 +33,7 @@ Route::middleware('auth')->group(function () {
     Route::get('/portfolio', [PortfolioController::class, 'index']);
     Route::get('/watchlist', [WatchlistController::class, 'index']);
     Route::get('/companies', [CompaniesController::class, 'index']);
+    Route::get('/companies/{id}/report', [CompaniesController::class, 'report'])->whereNumber('id');
     Route::get('/charts', [ChartsController::class, 'index']);
     Route::get('/trade-signals', [TradeSignalsController::class, 'index']);
     Route::get('/trades', [TradesController::class, 'index']);

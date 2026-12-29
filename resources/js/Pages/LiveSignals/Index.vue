@@ -293,7 +293,7 @@ const todayWaiting = computed(() => today('new') + today('working') + today('wat
                                 <tr v-if="!dupRows.length"><td colspan="5" class="text-center py-5 text-muted">No duplicates{{ dupCount ? ' for this choice' : ' yet' }}. A stock that is sent again the same day while its first signal is still being watched, was bought or was judged Skip is kept here.</td></tr>
                                 <tr v-for="d in dupRows" :key="d.id">
                                     <td class="text-nowrap mono">{{ ts(d.received_at) }}<div class="cell-secondary" style="margin:0">fired {{ d.triggered_at.slice(11, 16) }}</div></td>
-                                    <td class="cell-primary mono">{{ d.symbol }}<span class="ls-ex" :class="{ 'ls-ex-bse': d.exchange === 'BSE' }">{{ d.exchange }}</span>
+                                    <td class="cell-primary mono"><SymbolLink :symbol="d.symbol" :exchange="d.exchange" /><span class="ls-ex" :class="{ 'ls-ex-bse': d.exchange === 'BSE' }">{{ d.exchange }}</span>
                                         <div v-if="d.sector || d.market_cap" class="cell-secondary" style="margin:0">{{ [d.sector, d.market_cap].filter(Boolean).join(' · ') }}</div></td>
                                     <td class="text-muted">{{ d.alert_name }}<div v-if="d.scan_name" class="cell-secondary" style="margin:0">{{ d.scan_name }}</div></td>
                                     <td class="text-num">{{ d.trigger_price ? fmtPrice(d.trigger_price) : '—' }}<div v-if="d.alert_rsi !== null" class="cell-secondary" style="margin:0">RSI {{ fmtNum(d.alert_rsi, 1) }}</div></td>
@@ -313,7 +313,7 @@ const todayWaiting = computed(() => today('new') + today('working') + today('wat
                                 <tr>
                                     <td class="p-0 ps-2"><button v-if="s.checks" class="tbl-icon-btn" :title="timeline[s.id] ? 'Hide how its status changed' : 'Show how its status changed over time'" @click="toggleChecks(s)"><i class="bi" :class="timeline[s.id] ? 'bi-chevron-down' : 'bi-chevron-right'"></i></button></td>
                                     <td class="text-nowrap mono">{{ ts(s.received_at) }}<div class="cell-secondary" style="margin:0" title="The time ChartInk gave the alert">fired {{ s.triggered_at.slice(11, 16) }}</div></td>
-                                    <td class="cell-primary mono">{{ s.symbol }}<span class="ls-ex" :class="{ 'ls-ex-bse': s.exchange === 'BSE' }" :title="s.exchange === 'BSE' ? 'Not listed on NSE: traded on BSE' : 'Traded on NSE'">{{ s.exchange }}</span><button class="ls-chart-btn" title="View the chart of the day" @click="openChart(s.symbol, s.triggered_at)"><i class="bi bi-graph-up"></i></button>
+                                    <td class="cell-primary mono"><SymbolLink :symbol="s.symbol" :exchange="s.exchange" /><span class="ls-ex" :class="{ 'ls-ex-bse': s.exchange === 'BSE' }" :title="s.exchange === 'BSE' ? 'Not listed on NSE: traded on BSE' : 'Traded on NSE'">{{ s.exchange }}</span><button class="ls-chart-btn" title="View the chart of the day" @click="openChart(s.symbol, s.triggered_at)"><i class="bi bi-graph-up"></i></button>
                                         <div v-if="s.sector || s.market_cap" class="cell-secondary" style="margin:0">{{ [s.sector, s.market_cap].filter(Boolean).join(' · ') }}</div></td>
                                     <td class="text-muted">{{ s.alert_name }}<div v-if="s.scan_name" class="cell-secondary" style="margin:0" title="The ChartInk scan this alert came from">{{ s.scan_name }}</div></td>
                                     <td class="text-num">{{ s.trigger_price ? fmtPrice(s.trigger_price) : '—' }}<div v-if="s.alert_rsi !== null" class="cell-secondary" style="margin:0">RSI {{ fmtNum(s.alert_rsi, 1) }}</div></td>
@@ -359,7 +359,7 @@ const todayWaiting = computed(() => today('new') + today('working') + today('wat
                         <tbody>
                             <tr v-if="!positions.open.length"><td colspan="10" class="text-center py-4 text-muted">Nothing held right now.</td></tr>
                             <tr v-for="p in positions.open" :key="p.id">
-                                <td class="cell-primary mono">{{ p.symbol }}<span class="ls-ex" :class="{ 'ls-ex-bse': p.exchange === 'BSE' }">{{ p.exchange }}</span><button class="ls-chart-btn" title="View the chart of the day" @click="openChart(p.symbol, '')"><i class="bi bi-graph-up"></i></button><span v-if="p.mode === 'dry_run'" class="status-chip chip-neutral ms-2" title="Simulated: no real order">dry run</span></td>
+                                <td class="cell-primary mono"><SymbolLink :symbol="p.symbol" :exchange="p.exchange" /><span class="ls-ex" :class="{ 'ls-ex-bse': p.exchange === 'BSE' }">{{ p.exchange }}</span><button class="ls-chart-btn" title="View the chart of the day" @click="openChart(p.symbol, '')"><i class="bi bi-graph-up"></i></button><span v-if="p.mode === 'dry_run'" class="status-chip chip-neutral ms-2" title="Simulated: no real order">dry run</span></td>
                                 <td><span class="status-chip" :class="POSITION_CHIP[p.status]">{{ p.status === 'pending' ? 'waiting to fill' : p.status }}</span><span v-if="p.exit_requested_at" class="status-chip chip-amber ms-1" title="You asked to close it: the sell is being placed / retried every minute">exit requested</span></td>
                                 <td class="text-num">{{ p.qty ? fmtNum(p.qty) : '—' }}</td>
                                 <td class="text-num">{{ p.qty ? fmtPrice(p.avg_price) : '—' }}</td>
@@ -381,7 +381,7 @@ const todayWaiting = computed(() => today('new') + today('working') + today('wat
                         <tbody>
                             <tr v-if="!positions.closed.length"><td colspan="8" class="text-center py-4 text-muted">Nothing closed yet.</td></tr>
                             <tr v-for="p in positions.closed" :key="p.id">
-                                <td class="cell-primary mono">{{ p.symbol }}<button class="ls-chart-btn" title="View the chart of the day it was bought" @click="openChart(p.symbol, p.opened_at || p.created_at)"><i class="bi bi-graph-up"></i></button><span v-if="p.mode === 'dry_run'" class="status-chip chip-neutral ms-2">dry run</span></td>
+                                <td class="cell-primary mono"><SymbolLink :symbol="p.symbol" :exchange="p.exchange" /><button class="ls-chart-btn" title="View the chart of the day it was bought" @click="openChart(p.symbol, p.opened_at || p.created_at)"><i class="bi bi-graph-up"></i></button><span v-if="p.mode === 'dry_run'" class="status-chip chip-neutral ms-2">dry run</span></td>
                                 <td class="text-nowrap mono">{{ ts(p.opened_at || p.created_at) }}</td>
                                 <td class="text-nowrap mono">{{ ts(p.closed_at) }}</td>
                                 <td class="text-num">{{ p.status === 'closed' ? fmtNum(p.sold_qty) : '—' }}</td>
@@ -402,7 +402,7 @@ const todayWaiting = computed(() => today('new') + today('working') + today('wat
                             <tr v-if="!orders.length"><td colspan="10" class="text-center py-5 text-muted">No orders yet.</td></tr>
                             <tr v-for="o in orders" :key="o.id">
                                 <td class="text-nowrap mono">{{ ts(o.placed_at) }}</td>
-                                <td class="cell-primary mono">{{ o.symbol }}<button class="ls-chart-btn" title="View the chart of the day" @click="openChart(o.symbol, o.placed_at)"><i class="bi bi-graph-up"></i></button><span v-if="o.mode === 'dry_run'" class="status-chip chip-neutral ms-2">dry run</span></td>
+                                <td class="cell-primary mono"><SymbolLink :symbol="o.symbol" :exchange="o.exchange" /><button class="ls-chart-btn" title="View the chart of the day" @click="openChart(o.symbol, o.placed_at)"><i class="bi bi-graph-up"></i></button><span v-if="o.mode === 'dry_run'" class="status-chip chip-neutral ms-2">dry run</span></td>
                                 <td><span class="status-chip" :class="o.side === 'buy' ? 'chip-green' : 'chip-red'" style="text-transform:uppercase">{{ o.side }}</span></td>
                                 <td class="text-muted">{{ o.kind.replace('_', ' ') }}</td>
                                 <td class="text-num">{{ fmtNum(o.qty) }}</td>

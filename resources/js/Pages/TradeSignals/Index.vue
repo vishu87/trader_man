@@ -147,9 +147,10 @@ const money = (v) => (v < 0 ? '−' : v > 0 ? '+' : '') + '₹' + fmtNum(Math.ab
                         <template v-else>
                             <tr v-for="r in rows" :key="r.id" :class="{ 'trade-alert': r.live_flag }">
                                 <td>
-                                    <button class="btn btn-link p-0 cell-primary mono text-start" title="Open the charts" style="text-decoration:none" @click="openChart(r)">
-                                        <i v-if="r.followed" class="bi bi-star-fill me-1" style="color:#F5A623;font-size:11px"></i>{{ r.symbol }}
-                                    </button>
+                                    <span class="cell-primary mono">
+                                        <i v-if="r.followed" class="bi bi-star-fill me-1" style="color:#F5A623;font-size:11px"></i><SymbolLink :symbol="r.symbol" :exchange="r.exchange" />
+                                    </span>
+                                    <button class="tbl-icon-btn ms-1" title="Open the charts" @click="openChart(r)"><i class="bi bi-bar-chart-line"></i></button>
                                     <div class="cell-secondary mono" :class="{ 'text-primary': r.exchange !== 'NSE' }">{{ r.exchange }}</div>
                                 </td>
                                 <td>

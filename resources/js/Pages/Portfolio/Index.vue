@@ -532,7 +532,7 @@ function onUploaded(s) {
                                     </button>
                                 </td>
                                 <td>
-                                    <span class="cell-primary mono">{{ h.symbol }}</span>
+                                    <SymbolLink class="cell-primary mono" :symbol="h.symbol" :exchange="h.exchange" />
                                     <span v-if="h.is_tracking" class="status-chip chip-amber ms-2" title="Tracking only — counted in totals only when 'Totals: with tracking' is selected">Tracking</span>
                                     <div class="cell-secondary mono" :class="{ 'text-primary': h.exchange !== 'NSE' }" title="Exchange : Zerodha symbol used for LTP">{{ h.exchange }}:{{ h.zerodha_symbol }}</div>
                                 </td>

@@ -13,7 +13,12 @@ class Trade extends Model
     protected $guarded = [];
     public $timestamps = false;
 
-    protected $casts = ['created_at' => 'datetime', 'updated_at' => 'datetime', 'archived_at' => 'datetime'];
+    protected $casts = ['created_at' => 'datetime', 'updated_at' => 'datetime'];
+
+    public function bucket()
+    {
+        return $this->belongsTo(TradeBucket::class, 'bucket_id');
+    }
 
     public function actions()
     {

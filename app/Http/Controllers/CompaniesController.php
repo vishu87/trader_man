@@ -10,6 +10,10 @@ use Inertia\Inertia;
 use App\Models\Company;
 use App\Models\User;
 use App\Services\CompanyEditor;
+use App\Services\CompanyReviewer;
+use App\Services\Scanner\HistoryFetcher;
+use Illuminate\Support\Facades\Cache;
+use App\Console\Commands\ReviewCompanies;
 
 /**
  * The central list of companies (one row per exchange listing). Zerodha symbol, instrument token, name, ISIN and listing date are kept
@@ -28,6 +32,9 @@ class CompaniesController extends Controller
     {
         return [
             'id' => $c->id, 'exchange' => $c->exchange, 'symbol' => $c->symbol, 'zerodha_symbol' => $c->zerodha_symbol, 'name' => $c->name, 'isin' => $c->isin,
+            'sector' => $c->sector, 'industry' => $c->industry,
+            'financial_rating' => $c->financial_rating !== null ? (float) $c->financial_rating : null, 'technical_rating' => $c->technical_rating !== null ? (float) $c->technical_rating : null,
+            'overall_rating' => $c->overall_rating !== null ? (float) $c->overall_rating : null, 'ai_verdict' => $c->ai_verdict, 'ai_reviewed_at' => $c->ai_reviewed_at ? substr((string) $c->ai_reviewed_at, 0, 16) : null,
             'listing_date' => $c->listing_date ? substr((string) $c->listing_date, 0, 10) : null,
             'instrument_token' => $c->instrument_token ? (int) $c->instrument_token : null,
             'yellow_weekly' => (int) $c->yellow_weekly, 'yellow_monthly' => (int) $c->yellow_monthly,
@@ -43,7 +50,7 @@ class CompaniesController extends Controller
 
         $validator = Validator::make($request->all(), [
             'search' => 'nullable|string|max:80', 'exchange' => 'nullable|in:NSE,BSE', 'missing' => 'nullable|in:name,token,isin,listing_date',
-            'page' => 'nullable|integer|min:1', 'sort' => 'nullable|in:symbol,name,listing_date,id', 'dir' => 'nullable|in:asc,desc',
+            'page' => 'nullable|integer|min:1', 'sort' => 'nullable|in:symbol,name,listing_date,id,overall_rating,ai_reviewed_at,sector', 'dir' => 'nullable|in:asc,desc',
         ]);
         if (!$validator->passes()) return $this->fail($validator->errors()->first());
 
@@ -109,7 +116,7 @@ class CompaniesController extends Controller
 
         $validator = Validator::make($request->all(), [
             'id' => 'nullable|integer', 'symbol' => 'required|string|max:50', 'exchange' => 'required|in:NSE,BSE',
-            'zerodha_symbol' => 'nullable|string|max:50', 'name' => 'nullable|string|max:150', 'isin' => 'nullable|string|max:20', 'listing_date' => 'nullable|date_format:Y-m-d',
+            'zerodha_symbol' => 'nullable|string|max:50', 'name' => 'nullable|string|max:150', 'sector' => 'nullable|string|max:120', 'industry' => 'nullable|string|max:120', 'isin' => 'nullable|string|max:20', 'listing_date' => 'nullable|date_format:Y-m-d',
         ]);
         if (!$validator->passes()) return $this->fail($validator->errors()->first());
 
@@ -123,13 +130,117 @@ class CompaniesController extends Controller
             $c = Company::create(['exchange' => $request->exchange, 'symbol' => $symbol, 'zerodha_symbol' => $symbol]);
         }
 
-        $err = CompanyEditor::update($c, $request->only(['symbol', 'exchange', 'zerodha_symbol', 'name', 'isin', 'listing_date']));
+        $err = CompanyEditor::update($c, $request->only(['symbol', 'exchange', 'zerodha_symbol', 'name', 'sector', 'industry', 'isin', 'listing_date']));
         if ($err) {
             if (!$request->filled('id')) $c->delete();   // a new company that failed validation is not kept half-made
             return $this->fail($err);
         }
 
         return Response::json(['success' => true, 'message' => $request->filled('id') ? 'Company updated' : 'Company added', 'company' => self::row($c->fresh())], 200);
+    }
+
+    // ─── API: company details popup + AI review ─────────────────────────────
+
+    /** The company by id, or by symbol (+ exchange, NSE default). */
+    private function find(Request $request): ?Company
+    {
+        if ($request->filled('com_id')) return Company::find((int) $request->com_id);
+        if ($request->filled('symbol')) return Company::lookup((string) $request->symbol, $request->input('exchange') ?: 'NSE');
+        return null;
+    }
+
+    private static function reviewSummary($r): array
+    {
+        $rep = json_decode((string) $r->report, true) ?: [];
+        $sc  = $rep['scorecard'] ?? [];
+        return [
+            'id' => $r->id, 'created_at' => substr((string) $r->created_at, 0, 16), 'model' => $r->model, 'source' => $r->source,
+            'financial_rating' => $r->financial_rating !== null ? (float) $r->financial_rating : null, 'technical_rating' => $r->technical_rating !== null ? (float) $r->technical_rating : null,
+            'overall_rating' => $r->overall_rating !== null ? (float) $r->overall_rating : null, 'band' => CompanyReviewer::band($r->overall_rating !== null ? (float) $r->overall_rating : null),
+            'verdict' => $r->verdict, 'data_confidence' => $r->data_confidence,
+            'scorecard' => $sc, 'summary' => $rep['company']['business_summary'] ?? null,
+            'financial_scores' => $rep['financial_scores'] ?? [], 'technical_scores' => $rep['technical_scores'] ?? [],
+        ];
+    }
+
+    public function detail(Request $request)
+    {
+        User::AuthenticateUser($request->header('apiToken'));
+
+        $c = $this->find($request);
+        if (!$c) return $this->fail('That company is not in the list');
+
+        $buckets = DB::table('trades as t')->join('trade_buckets as b', 'b.id', '=', 't.bucket_id')->where('t.com_id', $c->id)->pluck('b.name')->all();
+        $latest  = DB::table('company_reviews')->where('com_id', $c->id)->orderByDesc('id')->first();
+        $history = DB::table('company_reviews')->where('com_id', $c->id)->orderByDesc('id')->limit(10)
+            ->get(['id', 'created_at', 'financial_rating', 'technical_rating', 'overall_rating', 'verdict'])
+            ->map(fn ($h) => ['id' => $h->id, 'created_at' => substr((string) $h->created_at, 0, 16), 'financial_rating' => $h->financial_rating, 'technical_rating' => $h->technical_rating, 'overall_rating' => $h->overall_rating, 'verdict' => $h->verdict])->values();
+
+        $state = Cache::get(ReviewCompanies::statusKey($c->id));
+        if ($state && ($state['state'] ?? '') === 'running' && time() - (int) ($state['started'] ?? 0) > 1800) $state = null;   // a run that died
+
+        return Response::json([
+            'success' => true,
+            'company' => self::row($c) + [
+                'watchlists' => DB::table('watchlist_items')->where('com_id', $c->id)->count(),
+                'holdings' => DB::table('portfolio_holdings')->where('com_id', $c->id)->count(),
+                'trade_buckets' => $buckets,
+                'signals' => DB::table('live_signals')->where('com_id', $c->id)->count(),
+                'candles' => DB::table('stock_candles')->where('com_id', $c->id)->where('timeframe', 'daily')->count(),
+            ],
+            'review' => $latest ? self::reviewSummary($latest) : null,
+            'history' => $history,
+            'state' => $state,
+            'ai' => ['key_set' => CompanyReviewer::keySet(), 'model' => CompanyReviewer::modelName()],
+        ], 200);
+    }
+
+    /** Start a review in the background (it searches the web and can take a few minutes); the popup polls reviewStatus. */
+    public function review(Request $request)
+    {
+        User::AuthenticateUser($request->header('apiToken'));
+
+        $c = $this->find($request);
+        if (!$c) return $this->fail('That company is not in the list');
+        if (!CompanyReviewer::keySet()) return $this->fail('OPENAI_API_KEY is not set. Add it to .env (and save the file); if the config is cached run `php artisan config:clear`.');
+
+        $state = Cache::get(ReviewCompanies::statusKey($c->id));
+        if ($state && ($state['state'] ?? '') === 'running' && time() - (int) ($state['started'] ?? 0) < 1800) {
+            return Response::json(['success' => true, 'message' => 'A review is already running', 'state' => $state], 200);
+        }
+
+        $state = ['state' => 'running', 'started' => time()];
+        Cache::put(ReviewCompanies::statusKey($c->id), $state, 3600);
+
+        $log = storage_path('logs/company_review.log');
+        $cmd = escapeshellarg(HistoryFetcher::phpBin()) . ' ' . escapeshellarg(base_path('artisan')) . ' companies:review --com=' . (int) $c->id . ' >> ' . escapeshellarg($log) . ' 2>&1';
+        exec('nohup sh -c ' . escapeshellarg($cmd) . ' > /dev/null 2>&1 &');
+
+        return Response::json(['success' => true, 'message' => 'Review started', 'state' => $state], 200);
+    }
+
+    public function reviewStatus(Request $request)
+    {
+        User::AuthenticateUser($request->header('apiToken'));
+
+        $c = $this->find($request);
+        if (!$c) return $this->fail('That company is not in the list');
+        $state = Cache::get(ReviewCompanies::statusKey($c->id));
+        if ($state && ($state['state'] ?? '') === 'running' && time() - (int) ($state['started'] ?? 0) > 1800) {
+            $state = ['state' => 'error', 'message' => 'The review did not finish — try again'];
+        }
+        return Response::json(['success' => true, 'state' => $state], 200);
+    }
+
+    /** The printable report page (the latest review, or ?review=ID). */
+    public function report(Request $request, int $id)
+    {
+        $c = Company::findOrFail($id);
+        $q = DB::table('company_reviews')->where('com_id', $c->id);
+        $r = $request->filled('review') ? $q->where('id', (int) $request->review)->first() : $q->orderByDesc('id')->first();
+        abort_if(!$r, 404, 'No AI review yet for this company');
+
+        return view('company_report', ['c' => $c, 'r' => $r, 'rep' => json_decode((string) $r->report, true) ?: [], 'FIN' => CompanyReviewer::FINANCIAL, 'TECH' => CompanyReviewer::TECHNICAL]);
     }
 
     private function fail(string $message)

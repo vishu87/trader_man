@@ -690,3 +690,54 @@ CREATE TABLE `companies` (
 -- trades                  DROP exchange, symbol                     INDEX  (com_id)
 -- watchlist_items         DROP symbol, name, exchange, instrument_token, listing_date, yellow_weekly, yellow_monthly   UNIQUE (watchlist_id, com_id)
 -- zerodha_trades          DROP exchange, symbol, isin               UNIQUE (com_id, trade_date, trade_id), INDEX (com_id, trade_date)
+
+-- ─── Trade buckets (replaces trades.status active / archived) ────────────────────────────────
+-- migrations: 2026_12_31_000003_trade_buckets.php   (php artisan migrate --path=database/migrations/2026_12_31_000003_trade_buckets.php)
+-- Existing trades: the active ones go to a "Default" bucket, the archived ones to an "Archived" bucket (created only if any exist).
+-- A stock can be in a bucket once (enforced in the app, not by an index).
+CREATE TABLE `trade_buckets` (
+  `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `name` VARCHAR(80) NOT NULL,
+  `sort_order` INT UNSIGNED NOT NULL DEFAULT 0,
+  `created_at` DATETIME NULL DEFAULT NULL,
+  `updated_at` DATETIME NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `trade_buckets_name_unique` (`name`)
+) ENGINE=InnoDB;
+
+ALTER TABLE `trades` ADD `bucket_id` INT UNSIGNED NULL, ADD INDEX (`bucket_id`);
+INSERT INTO `trade_buckets` (`name`, `sort_order`, `created_at`, `updated_at`) VALUES ('Default', 1, NOW(), NOW());
+-- (and, only if archived trades exist)  INSERT INTO `trade_buckets` (...) VALUES ('Archived', 2, NOW(), NOW());
+-- UPDATE trades SET bucket_id = <Archived id> WHERE status = 'archived';  UPDATE trades SET bucket_id = <Default id> WHERE bucket_id IS NULL;
+ALTER TABLE `trades` DROP COLUMN `status`, DROP COLUMN `archived_at`, MODIFY `bucket_id` INT UNSIGNED NOT NULL;
+
+-- ─── AI company reviews ──────────────────────────────────────────────────────────────────────
+-- migrations: 2026_12_31_000004_company_ai_reviews.php
+-- The latest ratings (0-10, computed by CompanyReviewer from per-parameter scores with fixed weights; overall = 0.7 financial + 0.3 technical)
+-- live on companies; every full report is kept in company_reviews (report = the structured JSON the printable report page renders).
+ALTER TABLE `companies`
+  ADD `sector` VARCHAR(120) NULL AFTER `name`,
+  ADD `industry` VARCHAR(120) NULL AFTER `sector`,
+  ADD `financial_rating` DECIMAL(3,1) NULL,
+  ADD `technical_rating` DECIMAL(3,1) NULL,
+  ADD `overall_rating` DECIMAL(3,1) NULL,
+  ADD `ai_verdict` VARCHAR(40) NULL,            -- Attractive | Gradual Accumulation | Watchlist | Avoid
+  ADD `ai_reviewed_at` DATETIME NULL;
+
+CREATE TABLE `company_reviews` (
+  `id` INT UNSIGNED NOT NULL AUTO_INCREMENT,
+  `com_id` INT UNSIGNED NOT NULL,
+  `financial_rating` DECIMAL(3,1) NULL,
+  `technical_rating` DECIMAL(3,1) NULL,
+  `overall_rating` DECIMAL(3,1) NULL,
+  `verdict` VARCHAR(40) NULL,
+  `data_confidence` VARCHAR(20) NULL,           -- High | Medium | Low
+  `report` LONGTEXT NOT NULL,                   -- full structured JSON
+  `model` VARCHAR(60) NULL,
+  `input_tokens` INT UNSIGNED NOT NULL DEFAULT 0,
+  `output_tokens` INT UNSIGNED NOT NULL DEFAULT 0,
+  `source` VARCHAR(12) NOT NULL DEFAULT 'manual',   -- manual (popup button) | command (php artisan companies:review)
+  `created_at` DATETIME NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  INDEX (`com_id`)
+) ENGINE=InnoDB;

@@ -42,7 +42,7 @@ function clear(r) {
                 </tr>
                 <template v-else>
                     <tr v-for="r in rows" :key="r.id">
-                        <td><span class="cell-primary mono">{{ r.symbol }}</span></td>
+                        <td><SymbolLink class="cell-primary mono" :symbol="r.symbol" :exchange="r.exchange" /></td>
                         <td class="text-num fw-semibold pnl-neg">{{ fmtNum(r.quantity) }}</td>
                         <td class="text-num text-muted">{{ fmtNum(r.uploaded_qty) }}</td>
                         <td class="text-num text-muted">{{ fmtNum(r.bucket_qty) }}</td>

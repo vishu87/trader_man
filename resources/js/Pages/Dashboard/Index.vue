@@ -237,7 +237,7 @@ const portfolioUrl = computed(() => base_url + '/portfolio');
                                 </tr>
                                 <tr v-for="h in block.rows" :key="h.id">
                                     <td>
-                                        <span class="cell-primary mono">{{ h.symbol }}</span>
+                                        <SymbolLink class="cell-primary mono" :symbol="h.symbol" :exchange="h.exchange" />
                                         <div class="cell-secondary">{{ h.bucket_name }}</div>
                                     </td>
                                     <td class="text-num" :class="pnlClass(h.pnl)">{{ fmtPrice(h.pnl) }}</td>

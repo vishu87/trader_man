@@ -29,7 +29,7 @@ function onLoaded(info) {
             <button class="pf-star" :class="{ on: item.followed }" :title="item.followed ? 'Following — click to unfollow' : 'Follow this symbol'" @click="emit('follow', item)">
                 <i class="bi" :class="item.followed ? 'bi-star-fill' : 'bi-star'"></i>
             </button>
-            <span class="cell-primary mono">{{ item.symbol }}</span>
+            <SymbolLink class="cell-primary mono" :symbol="item.symbol" :exchange="item.exchange" />
             <span v-if="item.exchange !== 'NSE'" class="cell-secondary" style="color:#2E6BFF">{{ item.exchange }}</span>
             <span v-for="(m, i) in item.marks" :key="i" class="chart-mark" :style="{ color: m.color, borderColor: m.color }">
                 {{ m.label }} {{ fmtPrice(m.price) }}

@@ -45,6 +45,13 @@ class CompanyEditor
             if ($isin !== '' && !preg_match('/^[A-Z0-9]{6,20}$/', $isin)) return 'ISIN looks wrong (letters and numbers, like INE009A01021)';
             $new['isin'] = $isin !== '' ? $isin : null;
         }
+        foreach (['sector', 'industry'] as $f) {
+            if (array_key_exists($f, $in)) {
+                $v = trim((string) $in[$f]);
+                if (mb_strlen($v) > 120) return ucfirst($f) . ' can be at most 120 characters';
+                $new[$f] = $v !== '' ? $v : null;
+            }
+        }
         if (array_key_exists('listing_date', $in)) {
             $d = trim((string) $in['listing_date']);
             if ($d !== '' && !preg_match('/^\d{4}-\d{2}-\d{2}$/', $d)) return 'Listing date must be a date';

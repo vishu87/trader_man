@@ -39,6 +39,9 @@ Route::prefix('/companies')->group(function () {
     Route::post('/list',   [CompaniesController::class, 'list']);
     Route::post('/search', [CompaniesController::class, 'search']);
     Route::post('/save',   [CompaniesController::class, 'save']);
+    Route::post('/detail',        [CompaniesController::class, 'detail']);
+    Route::post('/review',        [CompaniesController::class, 'review']);
+    Route::post('/review-status', [CompaniesController::class, 'reviewStatus']);
 });
 
 Route::prefix('/watchlist')->group(function () {
@@ -91,7 +94,9 @@ Route::prefix('/trades')->group(function () {
     Route::post('/list',          [TradesController::class, 'list']);
     Route::post('/zerodha-orders', [TradesController::class, 'zerodhaOrders']);
     Route::post('/save',          [TradesController::class, 'save']);
-    Route::post('/status',        [TradesController::class, 'status']);
+    Route::post('/move',          [TradesController::class, 'move']);
+    Route::post('/bucket/save',   [TradesController::class, 'bucketSave']);
+    Route::post('/bucket/delete', [TradesController::class, 'bucketDelete']);
     Route::post('/delete',        [TradesController::class, 'delete']);
     Route::post('/action/save',   [TradesController::class, 'actionSave']);
     Route::post('/action/delete', [TradesController::class, 'actionDelete']);

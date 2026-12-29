@@ -509,7 +509,7 @@ const kiteChartUrl = (i) => `https://kite.zerodha.com/markets/ext/chart/web/ciq/
                                     </button>
                                 </td>
                                 <td>
-                                    <span class="cell-primary mono">{{ i.symbol }}</span>
+                                    <SymbolLink class="cell-primary mono" :symbol="i.symbol" :exchange="i.exchange" />
                                     <div v-if="i.name" class="cell-secondary">{{ i.name }}</div>
                                     <div class="cell-secondary mono" :class="{ 'text-primary': i.exchange !== 'NSE' }">{{ i.exchange }}:{{ i.symbol }}</div>
                                     <template v-if="editingComment === i.id">

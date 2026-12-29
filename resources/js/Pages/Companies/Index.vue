@@ -1,5 +1,5 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, onBeforeUnmount } from 'vue';
 import DBService from '@/Service/Utils/DBService.js';
 import { fmtNum, fmtDate } from '@/Service/Utils/Format.js';
 import CompanyForm from '@/Includes/Companies/CompanyForm.vue';
@@ -44,7 +44,8 @@ function fetchData() {
     });
 }
 
-onMounted(fetchData);
+onMounted(() => { fetchData(); window.addEventListener('company-updated', fetchData); });
+onBeforeUnmount(() => window.removeEventListener('company-updated', fetchData));
 
 function onSearch(q) {
     search.value = q;
@@ -67,7 +68,7 @@ function openAdd()  { editing.value = null; showForm.value = true; }
 function openEdit(c) { editing.value = c; showForm.value = true; }
 
 const filtered = computed(() => !!(search.value || exchange.value || missing.value));
-const COLS = 9;
+const COLS = 12;
 </script>
 
 <template>
@@ -109,6 +110,9 @@ const COLS = 9;
                             <th class="th-sort" :class="{ sorted: sortBy === 'symbol' }" style="min-width:140px" @click="sort('symbol')">Symbol <i class="bi" :class="sortIcon('symbol')"></i></th>
                             <th>Zerodha symbol</th>
                             <th class="th-sort" :class="{ sorted: sortBy === 'name' }" style="min-width:200px" @click="sort('name')">Name <i class="bi" :class="sortIcon('name')"></i></th>
+                            <th class="th-sort" :class="{ sorted: sortBy === 'sector' }" @click="sort('sector')">Sector <i class="bi" :class="sortIcon('sector')"></i></th>
+                            <th class="th-sort text-end" :class="{ sorted: sortBy === 'overall_rating' }" title="AI ratings: financial / technical, and overall" @click="sort('overall_rating')">AI rating <i class="bi" :class="sortIcon('overall_rating')"></i></th>
+                            <th class="th-sort" :class="{ sorted: sortBy === 'ai_reviewed_at' }" @click="sort('ai_reviewed_at')">Reviewed <i class="bi" :class="sortIcon('ai_reviewed_at')"></i></th>
                             <th>ISIN</th>
                             <th class="th-sort" :class="{ sorted: sortBy === 'listing_date' }" @click="sort('listing_date')">Listed <i class="bi" :class="sortIcon('listing_date')"></i></th>
                             <th class="text-end">Token</th>
@@ -122,11 +126,20 @@ const COLS = 9;
                         <tr v-else-if="!companies.length"><td :colspan="COLS" class="text-center py-5 text-muted">{{ filtered ? 'No company matches these filters' : 'No companies yet' }}</td></tr>
                         <template v-else><tr v-for="c in companies" :key="c.id" :style="loading ? 'opacity:.6' : ''">
                             <td>
-                                <span class="cell-primary mono">{{ c.symbol }}</span>
+                                <SymbolLink class="cell-primary mono" :symbol="c.symbol" :exchange="c.exchange" :com-id="c.id" />
                                 <div class="cell-secondary mono" :class="{ 'text-primary': c.exchange !== 'NSE' }">{{ c.exchange }}</div>
                             </td>
                             <td class="mono"><span :class="{ 'text-warning': c.zerodha_symbol !== c.symbol }">{{ c.zerodha_symbol }}</span></td>
                             <td>{{ c.name || '—' }}</td>
+                            <td>{{ c.sector || '—' }}<div v-if="c.industry" class="cell-secondary">{{ c.industry }}</div></td>
+                            <td class="text-num text-nowrap">
+                                <template v-if="c.overall_rating !== null">
+                                    <b>{{ c.overall_rating.toFixed(1) }}</b>
+                                    <div class="cell-secondary" style="margin:0">F {{ c.financial_rating === null ? '—' : c.financial_rating.toFixed(1) }} · T {{ c.technical_rating === null ? '—' : c.technical_rating.toFixed(1) }}</div>
+                                </template>
+                                <span v-else class="text-muted">—</span>
+                            </td>
+                            <td class="text-nowrap">{{ c.ai_reviewed_at ? fmtDate(c.ai_reviewed_at.slice(0, 10)) : '—' }}</td>
                             <td class="mono">{{ c.isin || '—' }}</td>
                             <td class="text-nowrap">{{ c.listing_date ? fmtDate(c.listing_date) : '—' }}</td>
                             <td class="text-num mono">{{ c.instrument_token || '—' }}</td>

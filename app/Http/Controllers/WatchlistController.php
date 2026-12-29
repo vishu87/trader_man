@@ -65,7 +65,7 @@ class WatchlistController extends Controller
 
         // symbols with an ACTIVE trade in the Trades section (archived ones do not count), keyed 'NSE:INFY'
         $in_trade = [];
-        foreach (Trade::where('status', 'active')->get(['com_id']) as $t) $in_trade[Company::key($t->com_id)] = true;
+        foreach (Trade::get(['com_id']) as $t) $in_trade[Company::key($t->com_id)] = true;
 
         $rows = $items->map(function ($i) use ($kite, $list_names, $owned, $viewed, $comments, $in_trade, &$missing) {
             $co    = $i->company;

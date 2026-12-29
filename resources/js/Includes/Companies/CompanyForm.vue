@@ -26,8 +26,8 @@ watch(() => props.show, (val) => {
     resetForm();
     const c = props.company;
     model.value = c
-        ? { id: c.id, symbol: c.symbol, exchange: c.exchange, zerodha_symbol: c.zerodha_symbol || '', name: c.name || '', isin: c.isin || '', listing_date: c.listing_date || '' }
-        : { symbol: '', exchange: 'NSE', zerodha_symbol: '', name: '', isin: '', listing_date: '' };
+        ? { id: c.id, symbol: c.symbol, exchange: c.exchange, zerodha_symbol: c.zerodha_symbol || '', name: c.name || '', sector: c.sector || '', industry: c.industry || '', isin: c.isin || '', listing_date: c.listing_date || '' }
+        : { symbol: '', exchange: 'NSE', zerodha_symbol: '', name: '', sector: '', industry: '', isin: '', listing_date: '' };
 });
 
 const submit = handleSubmit(() => {
@@ -52,6 +52,8 @@ const submit = handleSubmit(() => {
                 <FormSelect label="Exchange" name="exchange" :req="true" cls="col-md-4" v-model="model.exchange" :options="exchangeOptions" :disabled="loading" />
                 <FormInput label="Zerodha Symbol" name="zerodha_symbol" v-model="model.zerodha_symbol" placeholder="Same as Symbol if left blank" cls="col-12" :disabled="loading" />
                 <FormInput label="Company Name" name="name" v-model="model.name" cls="col-12" :disabled="loading" />
+                <FormInput label="Sector" name="sector" v-model="model.sector" cls="col-md-6" placeholder="e.g. Information Technology" :disabled="loading" />
+                <FormInput label="Industry" name="industry" v-model="model.industry" cls="col-md-6" placeholder="e.g. IT Services" :disabled="loading" />
                 <FormInput label="ISIN" name="isin" v-model="model.isin" cls="col-md-6" placeholder="e.g. INE009A01021" :disabled="loading" />
                 <div class="form-group col-md-6">
                     <label>Listing Date</label>

@@ -10,6 +10,7 @@ use Inertia\Inertia;
 use App\Models\User;
 use App\Models\Company;
 use App\Models\Trade;
+use App\Models\TradeBucket;
 use App\Models\TradeAction;
 use App\Models\ZerodhaTrade;
 use App\Services\CompanyEditor;
@@ -19,7 +20,7 @@ use App\Services\TradeLedger;
 /**
  * Real trades: you add a stock, then record every buy and sell you actually made. Quantity held, average cost and profit / loss
  * (realised on what was sold, unrealised on what is left at the live price) come from App\Services\TradeLedger.
- * A trade is 'active' or 'archived'. Nothing here places an order.
+ * Trades are grouped in buckets (App\Models\TradeBucket); a stock can be in a bucket once. Nothing here places an order.
  */
 class TradesController extends Controller
 {
@@ -60,7 +61,7 @@ class TradesController extends Controller
         $trades  = Trade::get()->sortBy([fn ($a, $b) => strcmp((string) $a->symbol, (string) $b->symbol), fn ($a, $b) => $b->id <=> $a->id])->values();
         $actions = TradeAction::whereIn('trade_id', $trades->pluck('id'))->get()->groupBy('trade_id');
 
-        // live prices only for what is still held in an active trade; the last stored close stands in when Kite has none
+        // live prices only for what is still held; the last stored close stands in when Kite has none
         $held = [];
         $ledgers = [];
         foreach ($trades as $t) {
@@ -82,8 +83,7 @@ class TradesController extends Controller
             $mark = TradeLedger::mark($led, $price);
 
             return [
-                'id' => $t->id, 'exchange' => $t->exchange, 'symbol' => $t->symbol, 'status' => $t->status, 'notes' => $t->notes,
-                'archived_at' => $t->archived_at ? $t->archived_at->toDateString() : null,
+                'id' => $t->id, 'exchange' => $t->exchange, 'symbol' => $t->symbol, 'com_id' => $t->com_id, 'bucket_id' => (int) $t->bucket_id, 'notes' => $t->notes,
                 'qty' => $led['qty'], 'avg_price' => $led['avg_price'], 'invested' => $led['invested'],
                 'bought_qty' => $led['bought_qty'], 'bought_value' => $led['bought_value'], 'sold_qty' => $led['sold_qty'], 'sold_value' => $led['sold_value'],
                 'realised' => $led['realised'], 'realised_gross' => $led['realised_gross'], 'charges' => $led['charges'],
@@ -98,8 +98,11 @@ class TradesController extends Controller
         return Response::json([
             'success'   => true,
             'trades'    => $rows,
-            'summary'   => self::summary($rows->where('status', 'active')),
-            'archived_summary' => self::summary($rows->where('status', 'archived')),
+            'summary'   => self::summary($rows),
+            'buckets'   => TradeBucket::orderBy('sort_order')->orderBy('id')->get()->map(fn ($b) => [
+                'id' => $b->id, 'name' => $b->name, 'count' => $rows->where('bucket_id', $b->id)->count(),
+                'summary' => self::summary($rows->where('bucket_id', $b->id)),
+            ])->values(),
             'ltp_error' => $kite['error'] ?? null,
         ], 200);
     }
@@ -136,6 +139,7 @@ class TradesController extends Controller
 
         $validator = Validator::make($request->all(), [
             'id'        => 'nullable|integer',
+            'bucket_id' => 'required_without:id|nullable|integer',
             'symbol'    => 'required_without_all:id,com_id|nullable|string|max:50',
             'exchange'  => 'nullable|in:NSE,BSE',
             'notes'     => 'nullable|string|max:500',
@@ -154,12 +158,15 @@ class TradesController extends Controller
             return $this->ok('Saved');
         }
 
+        $bucket = TradeBucket::find($request->bucket_id);
+        if (!$bucket) return $this->fail('Pick a bucket for the trade');
+
         $pick = CompanyEditor::forAdd($request);   // the picked company, or a typed one; a new symbol is only added after the user confirmed
         if ($pick['error'])   return $this->fail($pick['error']);
         if ($pick['confirm']) return Response::json(['success' => false, 'needs_confirm' => true, 'message' => $pick['confirm']], 200);
         $company = $pick['company'];
-        if (Trade::where('com_id', $company->id)->where('status', 'active')->exists()) {
-            return $this->fail("{$company->exchange}:{$company->symbol} already has an active trade — add its buys and sells there, or archive it first");
+        if (Trade::where('com_id', $company->id)->where('bucket_id', $bucket->id)->exists()) {
+            return $this->fail("{$company->exchange}:{$company->symbol} is already in the {$bucket->name} bucket — add its buys and sells there");
         }
 
         $hasFirst = $request->filled('qty') || $request->filled('price');
@@ -167,9 +174,9 @@ class TradesController extends Controller
             return $this->fail('For a first buy, enter both the quantity and the price (or leave both empty)');
         }
 
-        $trade = DB::transaction(function () use ($request, $company, $hasFirst) {
+        $trade = DB::transaction(function () use ($request, $company, $bucket, $hasFirst) {
             $trade = Trade::create([
-                'com_id' => $company->id, 'status' => 'active',
+                'com_id' => $company->id, 'bucket_id' => $bucket->id,
                 'notes' => trim((string) $request->notes) ?: null, 'created_at' => now(), 'updated_at' => now(),
             ]);
             if ($hasFirst) {
@@ -213,24 +220,72 @@ class TradesController extends Controller
         return Response::json(['success' => true, 'orders' => $list], 200);
     }
 
-    /** Archive (done with it) or bring it back to active. */
-    public function status(Request $request)
+    /** Move a trade to another bucket. */
+    public function move(Request $request)
     {
         User::AuthenticateUser($request->header('apiToken'));
 
-        $validator = Validator::make($request->all(), ['id' => 'required|integer', 'status' => 'required|in:active,archived']);
+        $validator = Validator::make($request->all(), ['id' => 'required|integer', 'bucket_id' => 'required|integer']);
         if (!$validator->passes()) return $this->fail($validator->errors()->first());
 
-        $trade = Trade::find($request->id);
-        if (!$trade) return $this->fail('That trade no longer exists');
+        $trade  = Trade::find($request->id);
+        $bucket = TradeBucket::find($request->bucket_id);
+        if (!$trade)  return $this->fail('That trade no longer exists');
+        if (!$bucket) return $this->fail('That bucket no longer exists');
+        if ((int) $trade->bucket_id === $bucket->id) return $this->ok('Already there');
 
-        if ($request->status === 'active' && Trade::where('com_id', $trade->com_id)->where('status', 'active')->where('id', '!=', $trade->id)->exists()) {
-            return $this->fail("{$trade->exchange}:{$trade->symbol} already has another active trade — archive that one first");
+        if (Trade::where('com_id', $trade->com_id)->where('bucket_id', $bucket->id)->exists()) {
+            return $this->fail("{$trade->exchange}:{$trade->symbol} already has a trade in the {$bucket->name} bucket");
         }
 
-        $trade->update(['status' => $request->status, 'archived_at' => $request->status === 'archived' ? now() : null, 'updated_at' => now()]);
+        $trade->update(['bucket_id' => $bucket->id, 'updated_at' => now()]);
 
-        return $this->ok($request->status === 'archived' ? "{$trade->symbol} archived" : "{$trade->symbol} is active again");
+        return $this->ok("{$trade->symbol} moved to {$bucket->name}");
+    }
+
+    // ─── API: buckets ────────────────────────────────────────────────────────
+
+    /** Create a bucket, or (with `id`) rename it. */
+    public function bucketSave(Request $request)
+    {
+        User::AuthenticateUser($request->header('apiToken'));
+
+        $validator = Validator::make($request->all(), ['id' => 'nullable|integer', 'name' => 'required|string|max:80']);
+        if (!$validator->passes()) return $this->fail($validator->errors()->first());
+
+        $name = trim($request->name);
+        if ($name === '') return $this->fail('Give the bucket a name');
+        if (TradeBucket::whereRaw('LOWER(name) = ?', [mb_strtolower($name)])->where('id', '!=', (int) $request->id)->exists()) {
+            return $this->fail("A bucket called \"{$name}\" already exists");
+        }
+
+        if ($request->filled('id')) {
+            $bucket = TradeBucket::find($request->id);
+            if (!$bucket) return $this->fail('That bucket no longer exists');
+            $bucket->update(['name' => $name, 'updated_at' => now()]);
+        } else {
+            $bucket = TradeBucket::create(['name' => $name, 'sort_order' => (int) TradeBucket::max('sort_order') + 1, 'created_at' => now(), 'updated_at' => now()]);
+        }
+
+        return $this->ok('Saved', ['id' => $bucket->id]);
+    }
+
+    /** Delete an empty bucket. */
+    public function bucketDelete(Request $request)
+    {
+        User::AuthenticateUser($request->header('apiToken'));
+
+        $validator = Validator::make($request->all(), ['id' => 'required|integer']);
+        if (!$validator->passes()) return $this->fail($validator->errors()->first());
+
+        $bucket = TradeBucket::find($request->id);
+        if (!$bucket) return $this->fail('That bucket no longer exists');
+        $n = Trade::where('bucket_id', $bucket->id)->count();
+        if ($n) return $this->fail("The {$bucket->name} bucket still has {$n} trade" . ($n === 1 ? '' : 's') . " — move or delete them first");
+
+        $bucket->delete();
+
+        return $this->ok("{$bucket->name} deleted");
     }
 
     public function delete(Request $request)
@@ -320,15 +375,15 @@ class TradesController extends Controller
     }
 
     /**
-     * Refresh the candles of the ACTIVE trades' symbols only (forced, and only the days after the last stored one — today's candle
+     * Refresh the candles of the trades' symbols only (all buckets, or one with bucket_id) (forced, and only the days after the last stored one — today's candle
      * while the market is open). For checking the day's candles between the full runs.
      */
     public function sync(Request $request)
     {
         User::AuthenticateUser($request->header('apiToken'));
 
-        $symbols = Trade::where('status', 'active')->get()->map(fn ($t) => $t->zerodha_symbol)->unique()->values()->all();
-        if (!$symbols) return $this->fail('There are no active trades to sync');
+        $symbols = Trade::when($request->filled('bucket_id'), fn ($q) => $q->where('bucket_id', (int) $request->bucket_id))->get()->map(fn ($t) => $t->zerodha_symbol)->unique()->values()->all();
+        if (!$symbols) return $this->fail('There are no trades to sync');
 
         $tok = \App\Services\KiteService::syncToken();
         if (!$tok['ok']) return $this->fail($tok['message']);

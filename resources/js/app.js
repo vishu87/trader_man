@@ -32,11 +32,14 @@ import RadioButtons from '@/Components/Common/RadioButtons.vue';
 import PageHeader from '@/Components/Common/PageHeader.vue';
 import Aside from '@/Components/Common/Aside.vue';
 import FyYear from '@/Components/Common/FyYear.vue';
+import SymbolLink from '@/Components/Common/SymbolLink.vue';
+import CompanyDetail from '@/Includes/Companies/CompanyDetail.vue';
 
 createInertiaApp({
   resolve: (name) => resolvePageComponent(`./Pages/${name}.vue`, import.meta.glob('./Pages/**/*.vue')),
   setup({ el, App, props, plugin }) {
-    createApp({ render: () => h(App, props) })
+    // the company-details popup lives next to the page, so any symbol anywhere can open it
+    createApp({ render: () => [h(App, props), h(CompanyDetail)] })
       .use(plugin)
       .component('Header', Header)
       .component('Portlet', Portlet)
@@ -68,6 +71,7 @@ createInertiaApp({
       .component('PageHeader', PageHeader)
       .component('Aside', Aside)
       .component('FyYear', FyYear)
+      .component('SymbolLink', SymbolLink)
       .mount(el);
   },
 });

@@ -223,7 +223,7 @@ const syncedText = computed(() => fresh.value && fresh.value.last_synced ? fmtDa
                             <tr v-for="r in rows" :key="r.exchange + r.symbol">
                                 <td class="text-nowrap"><StarRating :model-value="r.rating" @rate="(n) => rate(r, n)" /></td>
                                 <td>
-                                    <button class="btn btn-link p-0 cell-primary mono text-start" style="text-decoration:none" title="Open the charts" @click="openChart(r)">{{ r.symbol }}</button>
+                                    <SymbolLink class="cell-primary mono" :symbol="r.symbol" :exchange="r.exchange" />
                                     <div v-if="r.name" class="cell-secondary">{{ r.name }}</div>
                                     <div v-if="r.exchange !== 'NSE'" class="cell-secondary mono text-primary">{{ r.exchange }}</div>
                                 </td>
@@ -261,7 +261,7 @@ const syncedText = computed(() => fresh.value && fresh.value.last_synced ? fmtDa
                         <div v-if="checkResult.status === 'no_data'" class="text-muted">{{ checkResult.message }}</div>
                         <template v-else>
                             <div class="mb-2">
-                                <span class="mono fw-semibold">{{ checkResult.symbol }}</span>
+                                <SymbolLink class="mono fw-semibold" :symbol="checkResult.symbol" :exchange="checkResult.exchange" />
                                 <span class="status-chip ms-2" :class="scoreChip(checkResult.score)">Score {{ checkResult.score }} / 100</span>
                                 <span class="text-muted small ms-2">{{ checkResult.score >= checkResult.floor ? 'listed in the results' : 'under ' + checkResult.floor + ', so not listed' }}</span>
                                 <span v-if="checkResult.facts" class="text-muted small ms-2">reference candle: {{ checkResult.facts.ref_label }}</span>
