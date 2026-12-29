@@ -36,16 +36,17 @@ class IpoFetcher
      * @param int|null      $pages   how many pages to fetch (default DEFAULT_PAGES = the newest 2)
      * @param callable|null $log     fn(string $line)
      * @param int           $delay   seconds between requests
-     * @return array{success: bool, message: string, added: int, updated: int, pages: int, skipped: int}
+     * @param bool          $dry     only count what would change
+     * @return array{success: bool, message: string, added: int, updated: int, pages: int, skipped: int, removed: int, kept_sme: array}
      */
-    public static function run(?int $pages = null, ?callable $log = null, int $delay = self::DELAY_SECONDS): array
+    public static function run(?int $pages = null, ?callable $log = null, int $delay = self::DELAY_SECONDS, bool $dry = false): array
     {
         $log = $log ?? fn ($line) => null;
         $limit = min(max(1, $pages ?: self::DEFAULT_PAGES), self::MAX_PAGES);
 
         $log('Fetching the newest ' . $limit . ' page(s) of recent IPOs');
 
-        $totals = ['added' => 0, 'updated' => 0, 'skipped' => 0, 'pages' => 0];
+        $totals = ['added' => 0, 'updated' => 0, 'skipped' => 0, 'removed' => 0, 'kept_sme' => [], 'pages' => 0];
         $today  = Carbon::today();
 
         for ($page = 1; $page <= $limit; $page++) {
@@ -69,16 +70,18 @@ class IpoFetcher
                 break;
             }
 
-            $result = self::import($rows);
+            $result = self::import($rows, null, true, $dry);
             $totals['added']   += $result['added'];
             $totals['updated'] += $result['updated'];
             $totals['skipped'] += $result['skipped'];
+            $totals['removed'] += $result['removed'];
+            $totals['kept_sme'] = array_merge($totals['kept_sme'], $result['kept_sme']);
             $totals['pages']++;
 
-            $log("Page {$page}/{$limit}: " . count($rows) . " rows — {$result['added']} added, {$result['updated']} updated, {$result['skipped']} skipped (no symbol, or not listed yet)");
+            $log("Page {$page}/{$limit}: " . count($rows) . " rows — {$result['added']} added, {$result['updated']} updated, {$result['removed']} SME " . ($dry ? 'would be ' : '') . "removed, {$result['skipped']} skipped (no symbol, SME, or not listed yet)");
         }
 
-        return $totals + ['success' => true, 'message' => "{$totals['added']} added, {$totals['updated']} updated over {$totals['pages']} page(s)"];
+        return $totals + ['success' => true, 'message' => ($dry ? '[dry run] ' : '') . "{$totals['added']} added, {$totals['updated']} updated, {$totals['removed']} SME " . ($dry ? 'would be ' : '') . "removed over {$totals['pages']} page(s)" . ($totals['kept_sme'] ? ' — ' . count($totals['kept_sme']) . ' SME kept because you saved notes / prices on them: ' . implode(', ', $totals['kept_sme']) : '')];
     }
 
     // ─── HTTP ────────────────────────────────────────────────────────────────
@@ -101,7 +104,7 @@ class IpoFetcher
     // ─── Parsing ─────────────────────────────────────────────────────────────
 
     /**
-     * @return array<int, array{name: string, symbol: ?string, exchange: ?string, listing_date: ?string, raw_date: string}>
+     * @return array<int, array{name: string, symbol: ?string, exchange: ?string, listing_date: ?string, raw_date: string, sme: bool}>
      *         symbol is null for IPOs Screener only knows by an internal id (not tradable yet).
      */
     public static function parse(string $html, Carbon $today): array
@@ -127,7 +130,11 @@ class IpoFetcher
 
             [$symbol, $exchange] = self::symbolFromHref($link->getAttribute('href'));
 
+            // Screener tags SME-platform issues with an "SME" badge next to the name
+            $sme = $xp->query('.//span[contains(concat(" ", normalize-space(@class), " "), " badge ")][normalize-space(.)="SME"]', $cells->item(0))->length > 0;
+
             $rows[] = [
+                'sme'          => $sme,
                 'name'         => $name,
                 'symbol'       => $symbol,
                 'exchange'     => $exchange,
@@ -199,15 +206,18 @@ class IpoFetcher
      * @param Watchlist|null $list            target watchlist; null = the one named "IPO" (created on first use)
      * @param bool           $updateExisting  false = add-only: symbols already in the list are left exactly as they are
      * A NEW symbol is added only once it is listed (listing date known and not after today); upcoming / open IPOs are skipped and picked up by a later run.
-     * @return array{added: int, updated: int, skipped: int, existing: int}  skipped = no symbol, or not listed yet; existing = rows whose symbol was already there
+     * SME-platform IPOs (row['sme'] = true) are not wanted: never added, and one already in the list is DELETED — unless you saved something on it
+     * (buy price, stop loss, comment, star rating, follow), which is kept and reported in kept_sme.
+     * @return array{added: int, updated: int, skipped: int, existing: int, removed: int, kept_sme: string[]}  skipped = no symbol, SME, or not listed yet; existing = rows whose symbol was already there
      */
-    public static function import(array $rows, ?Watchlist $list = null, bool $updateExisting = true): array
+    public static function import(array $rows, ?Watchlist $list = null, bool $updateExisting = true, bool $dry = false): array
     {
         $list = $list ?? Watchlist::firstOrCreate(['name' => self::WATCHLIST_NAME]);
-        $added = $updated = $skipped = $existing = 0;
+        $added = $updated = $skipped = $existing = $removed = 0;
+        $keptSme = [];
         $today = Carbon::today()->toDateString();
 
-        DB::transaction(function () use ($rows, $list, $updateExisting, $today, &$added, &$updated, &$skipped, &$existing) {
+        DB::transaction(function () use ($rows, $list, $updateExisting, $today, $dry, &$added, &$updated, &$skipped, &$existing, &$removed, &$keptSme) {
             foreach ($rows as $row) {
                 if ($row['symbol'] === null) {
                     $skipped++;
@@ -217,13 +227,24 @@ class IpoFetcher
                 $item = WatchlistItem::where('watchlist_id', $list->id)
                     ->where('exchange', $row['exchange'])->where('symbol', $row['symbol'])->first();
 
+                if (!empty($row['sme'])) {
+                    if (!$item) { $skipped++; continue; }
+                    if ($item->buy_price !== null || $item->stop_loss !== null || $item->follow || $item->rating || trim((string) $item->comment) !== '') {
+                        $keptSme[] = $item->symbol;
+                    } else {
+                        if (!$dry) $item->delete();
+                        $removed++;
+                    }
+                    continue;
+                }
+
                 if (!$item) {
                     // only IPOs that are LISTED get into the list: a date still ahead of us, or none yet, means it is upcoming / open / not trading
                     if ($row['listing_date'] === null || $row['listing_date'] > $today) {
                         $skipped++;
                         continue;
                     }
-                    WatchlistItem::create([
+                    if (!$dry) WatchlistItem::create([
                         'watchlist_id' => $list->id, 'exchange' => $row['exchange'], 'symbol' => $row['symbol'],
                         'name' => mb_substr($row['name'], 0, 150), 'listing_date' => $row['listing_date'],
                     ]);
@@ -240,12 +261,12 @@ class IpoFetcher
                     $item->name = $name;
                     // a date we could not read must never wipe a good one
                     if ($row['listing_date'] !== null) $item->listing_date = $row['listing_date'];
-                    $item->save();
+                    if (!$dry) $item->save();
                     $updated++;
                 }
             }
         });
 
-        return ['added' => $added, 'updated' => $updated, 'skipped' => $skipped, 'existing' => $existing];
+        return ['added' => $added, 'updated' => $updated, 'skipped' => $skipped, 'existing' => $existing, 'removed' => $removed, 'kept_sme' => $keptSme];
     }
 }
