@@ -628,3 +628,10 @@ CREATE TABLE `portfolio_adjustments` (
   INDEX (`order_key`),
   INDEX (`bucket_id`, `symbol`)
 ) ENGINE=InnoDB;
+
+-- Watchlist: "yellow candle" flags, set by the candle sync for the symbol's weekly and monthly chart. Yellow = the chart's yellow volume bar:
+-- an UP candle (close >= open) whose volume is more than 3x its 21-period volume average (stock_candles.volume_ma21).
+-- 0 = neither of the last two candles is yellow, 1 = the previous (last) candle was, 2 = the current (latest) candle is.
+ALTER TABLE `watchlist_items`
+  ADD `yellow_weekly`  TINYINT NOT NULL DEFAULT 0,
+  ADD `yellow_monthly` TINYINT NOT NULL DEFAULT 0;

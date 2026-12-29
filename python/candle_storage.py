@@ -367,6 +367,42 @@ def set_listing_date(db, exchange, symbol):
         log(f"WARNING: could not update the listing date of {exchange}:{symbol}: {e}")
 
 
+# The chart's "yellow" volume bar (resources/js/Service/Utils/ChartOptions.js volumeColor): an UP candle whose volume is more than this many times
+# its 21-period volume average. Keep in step with the chart and with App\Services\YellowCandles.
+YELLOW_VOLUME_X = 3
+
+
+def candle_is_yellow(open_, close, volume, ma):
+    return bool(ma) and close >= open_ and volume > ma * YELLOW_VOLUME_X
+
+
+def update_yellow_flags(db, exchange, symbol):
+    """Set watchlist_items.yellow_weekly / yellow_monthly for the symbol: 2 = the latest candle is yellow, 1 = the one before it was, 0 = neither.
+    Reads the candles just stored, so it is right for every kind of sync. Every watchlist row of the symbol gets the same flags."""
+    values = {}
+    cur = db.cursor()
+    for tf in ("weekly", "monthly"):
+        cur.execute(
+            "SELECT `open`, `close`, volume, volume_ma21 FROM stock_candles WHERE exchange = %s AND symbol = %s AND timeframe = %s ORDER BY `date` DESC LIMIT 2",
+            (exchange, symbol, tf),
+        )
+        rows = cur.fetchall()
+        flags = [candle_is_yellow(float(o), float(c), float(v), float(m) if m is not None else 0) for o, c, v, m in rows]
+        values[tf] = 2 if (len(flags) > 0 and flags[0]) else (1 if (len(flags) > 1 and flags[1]) else 0)
+    cur.execute("UPDATE watchlist_items SET yellow_weekly = %s, yellow_monthly = %s WHERE exchange = %s AND symbol = %s",
+                (values["weekly"], values["monthly"], exchange, symbol))
+    db.commit()
+    return values
+
+
+def set_yellow_flags(db, exchange, symbol):
+    """Bookkeeping must never break a sync."""
+    try:
+        update_yellow_flags(db, exchange, symbol)
+    except Exception as e:
+        log(f"WARNING: could not update the yellow-candle flags of {exchange}:{symbol}: {e}")
+
+
 # ─── One symbol / all symbols ────────────────────────────────────────
 
 class SymbolSkipped(Exception):
@@ -477,6 +513,7 @@ def sync_all(kite, db, symbols, from_date, to_date, gap=REQUEST_GAP, state=None,
             log(f"{label}  {summary}")
             ok += 1
             set_listing_date(db, exchange, symbol)
+            set_yellow_flags(db, exchange, symbol)
             if state is not None:
                 track(mark_success, db, exchange, symbol, datetime.datetime.now())
         except SymbolSkipped as e:

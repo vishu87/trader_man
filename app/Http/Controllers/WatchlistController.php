@@ -99,6 +99,9 @@ class WatchlistController extends Controller
                 'comment'          => $comments[$key] ?? null,                          // your note on the symbol, or null
                 'last_viewed'      => $viewed[$key] ?? null,
                 'in_trade'         => isset($in_trade[$key]),                           // has an active trade in the Trades section
+                // yellow volume candle (up candle, volume > 3x its 21-period average) on the weekly / monthly chart: 2 = the current candle, 1 = the last one, 0 = neither
+                'yellow_weekly'    => (int) $i->yellow_weekly,
+                'yellow_monthly'   => (int) $i->yellow_monthly,
                 // null, or ['quantity' => total held, 'buckets' => ['Core (250)', ...]]
                 'in_portfolio'     => $owned[$key] ?? null,
             ];

@@ -220,6 +220,7 @@ html, body {
   &.chip-green  { background: $green-bg;   color: $green-text;   &::before { background: $green-dot; } }
   &.chip-amber  { background: $amber-bg;   color: $amber-text;   &::before { background: $amber-dot; } }
   &.chip-red    { background: $red-bg;     color: $red-text;     &::before { background: $red-dot; } }
+  &.chip-yellow { background: #FFF6BF; color: #6B5B00; &::before { background: #FFEB3B; box-shadow: 0 0 0 1px #E0C800; } }   // the chart's yellow volume candle
   &.chip-neutral { background: $neutral-bg; color: $neutral-text; &::before { background: #9AA4B2; } }
 }
 
