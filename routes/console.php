@@ -15,6 +15,9 @@ Schedule::command('kite:refresh-token')->hourly()->withoutOverlapping();
 // Daily + weekly candles for the portfolio and watchlists, after the market closes (needs the scheduler cron)
 Schedule::command('candles:sync')->weekdays()->at('16:30');
 
+// (The IPO watchlist's listing dates are set by the candle sync itself: a stock whose first candle is within the last year was listed that day.
+//  `php artisan ipos:fill-listing-dates` is the manual backfill from candles already stored.)
+
 // Today's Zerodha executions, shortly after the market closes (Kite only returns the current day, so a missed day can only be
 // filled from an uploaded tradebook). Needs the scheduler cron and today's Kite token.
 Schedule::command('zerodha:sync-trades')->weekdays()->at('15:45')->withoutOverlapping();
@@ -23,10 +26,6 @@ Schedule::command('zerodha:sync-trades')->weekdays()->at('15:45')->withoutOverla
 // Needs the scheduler cron (* * * * * php artisan schedule:run). Exits keep running even when trading is switched off.
 Schedule::command('live:tick')->weekdays()->everyMinute()->between('9:10', '15:40')->withoutOverlapping(10);
 
-// IPO list from ipoalerts.in — once a week, page 1 only. --scheduled means it stays idle until you have done the
-// one-time load from 2023 yourself (php artisan ipos:sync).
-// Schedule::command('ipos:sync --scheduled')->weeklyOn(0, '10:00')->withoutOverlapping()->runInBackground();
-
-// The Screener scraper (php artisan ipos:fetch) is kept as a manual fallback but is no longer scheduled: two sources
-// writing the same names would keep overwriting each other, and Screener's robots.txt asks crawlers not to use ?page=.
-// Schedule::command('ipos:fetch --scheduled')->dailyAt('18:30')->withoutOverlapping();
+// Recently LISTED IPOs from Screener (newest 2 pages) into the IPO watchlist, after the candle sync. Upcoming IPOs wait until they list;
+// the candle sync then sets each one's listing date from its first candle.
+Schedule::command('ipos:fetch')->dailyAt('18:30')->withoutOverlapping();

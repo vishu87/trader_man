@@ -331,6 +331,42 @@ def track(fn, *args):
         log(f"WARNING: could not record sync state: {e}")
 
 
+# A stock whose FIRST stored daily candle is this recent was listed then: Kite has nothing before the listing day, while for an older stock
+# the first candle is just the start of the history we asked for. So for these the first candle IS the listing date.
+LISTING_WITHIN_DAYS = 365
+
+
+def update_listing_date(db, exchange, symbol, today=None):
+    """Keep the IPO watchlist's listing date right: when the symbol's first stored daily candle is within the last LISTING_WITHIN_DAYS, that
+    candle's date is its listing date (written when empty or different). Only the watchlist named 'IPO'; nothing else is touched.
+    Returns the date it wrote, or None."""
+    today = today or datetime.date.today()
+    cur = db.cursor()
+    cur.execute("SELECT MIN(`date`) FROM stock_candles WHERE exchange = %s AND symbol = %s AND timeframe = 'daily'", (exchange, symbol))
+    first = cur.fetchone()[0]
+    if first is None or first < today - datetime.timedelta(days=LISTING_WITHIN_DAYS):
+        return None
+    cur.execute(
+        """UPDATE watchlist_items wi JOIN watchlists w ON w.id = wi.watchlist_id
+              SET wi.listing_date = %s, wi.updated_at = NOW()
+            WHERE w.name = 'IPO' AND wi.exchange = %s AND wi.symbol = %s AND (wi.listing_date IS NULL OR wi.listing_date <> %s)""",
+        (first, exchange, symbol, first),
+    )
+    changed = cur.rowcount
+    db.commit()
+    return first if changed else None
+
+
+def set_listing_date(db, exchange, symbol):
+    """Bookkeeping must never break a sync."""
+    try:
+        d = update_listing_date(db, exchange, symbol)
+        if d:
+            log(f"    listing date of {exchange}:{symbol} set to {d} (its first candle)")
+    except Exception as e:
+        log(f"WARNING: could not update the listing date of {exchange}:{symbol}: {e}")
+
+
 # ─── One symbol / all symbols ────────────────────────────────────────
 
 class SymbolSkipped(Exception):
@@ -440,6 +476,7 @@ def sync_all(kite, db, symbols, from_date, to_date, gap=REQUEST_GAP, state=None,
             summary = sync_symbol(kite, db, exchange, symbol, instrument_token, from_date, to_date, full=full)
             log(f"{label}  {summary}")
             ok += 1
+            set_listing_date(db, exchange, symbol)
             if state is not None:
                 track(mark_success, db, exchange, symbol, datetime.datetime.now())
         except SymbolSkipped as e:

@@ -49,11 +49,6 @@ return [
         'token_url' => env('KITE_TOKEN_URL', 'https://hedge.avyaytech.in/get-token'),
     ],
 
-    // ipoalerts.in — IPO list API (key goes in the x-api-key header). Free plan: max page size 1, 6 requests/minute.
-    'ipoalerts' => [
-        'api_key' => env('IPO_API_KEY'),
-        'limit'   => env('IPO_API_LIMIT', 1),   // IPOs per request; raise only if your plan allows more
-    ],
 
     // ChartInk alerts → live trading. The webhook URL is <site>/api/chartink/<secret>; without a secret the webhook refuses everything.
     'chartink' => [

@@ -5,7 +5,6 @@ namespace App\Services;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
-use App\Models\AppSetting;
 use App\Models\Watchlist;
 use App\Models\WatchlistItem;
 
@@ -16,7 +15,7 @@ use App\Models\WatchlistItem;
  * robots.txt is a request, not a technical block, so this is a personal-use job kept deliberately light:
  *   - it says who it is (honest User-Agent) instead of pretending to be a browser,
  *   - it waits between requests,
- *   - after the one-off initial load it fetches just 2 pages a day,
+ *   - it fetches just the newest 2 pages a day (recent IPOs only; older ones are not needed),
  *   - on a 403 / 429 it stops immediately — it never retries around a block.
  * If Screener ever objects, stop the schedule (routes/console.php) and remove the job.
  */
@@ -26,27 +25,25 @@ class IpoFetcher
     const URL            = 'https://www.screener.in/ipo/recent/';
     const USER_AGENT     = 'TraderMan-IPO-Fetcher/1.0 (personal portfolio tool)';
 
-    const INITIAL_DONE_KEY = 'ipo_initial_fetch_done';
-    const DAILY_PAGES      = 2;     // after the initial load only the newest pages are fetched
-    const MAX_PAGES        = 100;   // safety cap for the initial load
+    const DEFAULT_PAGES    = 2;     // the newest pages are all a run needs: only RECENT IPOs matter
+    const MAX_PAGES        = 20;    // safety cap for a manual --pages=N
     const DELAY_SECONDS    = 3;     // pause between page requests
 
     // ─── Orchestration ───────────────────────────────────────────────────────
 
     /**
-     * @param int|null      $pages   how many pages to fetch; null = default (everything on the initial load, else 2)
-     * @param bool          $full    force the initial (everything) load again
+     * Fetch the newest IPO pages and add the ones that have listed to the IPO watchlist (see import()).
+     * @param int|null      $pages   how many pages to fetch (default DEFAULT_PAGES = the newest 2)
      * @param callable|null $log     fn(string $line)
      * @param int           $delay   seconds between requests
      * @return array{success: bool, message: string, added: int, updated: int, pages: int, skipped: int}
      */
-    public static function run(?int $pages = null, bool $full = false, ?callable $log = null, int $delay = self::DELAY_SECONDS): array
+    public static function run(?int $pages = null, ?callable $log = null, int $delay = self::DELAY_SECONDS): array
     {
         $log = $log ?? fn ($line) => null;
-        $initial = $full || !AppSetting::value(self::INITIAL_DONE_KEY);
-        $limit = $pages ?: ($initial ? self::MAX_PAGES : self::DAILY_PAGES);
+        $limit = min(max(1, $pages ?: self::DEFAULT_PAGES), self::MAX_PAGES);
 
-        $log($initial ? 'Initial load — fetching ' . ($pages ? "the newest {$pages} page(s)" : 'every page') : 'Daily refresh — fetching the newest ' . $limit . ' page(s)');
+        $log('Fetching the newest ' . $limit . ' page(s) of recent IPOs');
 
         $totals = ['added' => 0, 'updated' => 0, 'skipped' => 0, 'pages' => 0];
         $today  = Carbon::today();
@@ -57,7 +54,6 @@ class IpoFetcher
             try {
                 $html = self::fetchPage($page);
             } catch (\Throwable $e) {
-                // not marking the initial load as done — the next run starts it again
                 return $totals + ['success' => false, 'message' => "Page {$page}: " . $e->getMessage()];
             }
 
@@ -79,11 +75,7 @@ class IpoFetcher
             $totals['skipped'] += $result['skipped'];
             $totals['pages']++;
 
-            $log("Page {$page}/{$limit}: " . count($rows) . " rows — {$result['added']} added, {$result['updated']} updated, {$result['skipped']} without a symbol yet");
-        }
-
-        if ($initial) {
-            AppSetting::put(self::INITIAL_DONE_KEY, now()->toDateTimeString());
+            $log("Page {$page}/{$limit}: " . count($rows) . " rows — {$result['added']} added, {$result['updated']} updated, {$result['skipped']} skipped (no symbol, or not listed yet)");
         }
 
         return $totals + ['success' => true, 'message' => "{$totals['added']} added, {$totals['updated']} updated over {$totals['pages']} page(s)"];
@@ -206,14 +198,16 @@ class IpoFetcher
      *
      * @param Watchlist|null $list            target watchlist; null = the one named "IPO" (created on first use)
      * @param bool           $updateExisting  false = add-only: symbols already in the list are left exactly as they are
-     * @return array{added: int, updated: int, skipped: int, existing: int}  existing = rows whose symbol was already there
+     * A NEW symbol is added only once it is listed (listing date known and not after today); upcoming / open IPOs are skipped and picked up by a later run.
+     * @return array{added: int, updated: int, skipped: int, existing: int}  skipped = no symbol, or not listed yet; existing = rows whose symbol was already there
      */
     public static function import(array $rows, ?Watchlist $list = null, bool $updateExisting = true): array
     {
         $list = $list ?? Watchlist::firstOrCreate(['name' => self::WATCHLIST_NAME]);
         $added = $updated = $skipped = $existing = 0;
+        $today = Carbon::today()->toDateString();
 
-        DB::transaction(function () use ($rows, $list, $updateExisting, &$added, &$updated, &$skipped, &$existing) {
+        DB::transaction(function () use ($rows, $list, $updateExisting, $today, &$added, &$updated, &$skipped, &$existing) {
             foreach ($rows as $row) {
                 if ($row['symbol'] === null) {
                     $skipped++;
@@ -224,6 +218,11 @@ class IpoFetcher
                     ->where('exchange', $row['exchange'])->where('symbol', $row['symbol'])->first();
 
                 if (!$item) {
+                    // only IPOs that are LISTED get into the list: a date still ahead of us, or none yet, means it is upcoming / open / not trading
+                    if ($row['listing_date'] === null || $row['listing_date'] > $today) {
+                        $skipped++;
+                        continue;
+                    }
                     WatchlistItem::create([
                         'watchlist_id' => $list->id, 'exchange' => $row['exchange'], 'symbol' => $row['symbol'],
                         'name' => mb_substr($row['name'], 0, 150), 'listing_date' => $row['listing_date'],
