@@ -6,6 +6,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Response;
 use Inertia\Inertia;
 use App\Models\User;
+use App\Models\Company;
 use App\Models\PaperTrade;
 use App\Models\TradeSignal;
 use App\Models\PortfolioHolding;
@@ -36,20 +37,20 @@ class TradeSignalsController extends Controller
         // bring every live trade up to date with the candles stored since it was opened
         PaperTradeService::settle();
 
-        $active = PaperTrade::whereIn('status', ['pending', 'open'])->orderBy('symbol')->get();
+        $active = PaperTrade::whereIn('status', ['pending', 'open'])->get()->sortBy(fn ($t) => $t->symbol)->values();
         $closed = PaperTrade::whereIn('status', ['stopped', 'target_hit', 'expired'])
             ->orderByRaw('COALESCE(closed_on, signal_date) DESC')->orderByDesc('id')->limit(self::HISTORY_LIMIT)->get();
 
-        $kite = KiteService::getLtps($active->map(fn ($t) => $t->exchange . ':' . $t->symbol)->unique()->values()->all(), $request->boolean('refresh'));
+        $kite = KiteService::getLtps($active->map(fn ($t) => $t->kite_key)->unique()->values()->all(), $request->boolean('refresh'));
 
         $signals = TradeSignal::whereIn('id', $active->pluck('signal_id')->merge($closed->pluck('signal_id'))->all())->get()->keyBy('id');
 
         // starred symbols, as everywhere else
         $followed = [];
-        foreach (PortfolioHolding::where('follow', 1)->get() as $h) $followed[$h->exchange . ':' . $h->zerodha_symbol] = true;
-        foreach (WatchlistItem::where('follow', 1)->get() as $i)    $followed[$i->exchange . ':' . $i->symbol] = true;
+        foreach (PortfolioHolding::where('follow', 1)->get() as $h) $followed[Company::key($h->com_id)] = true;
+        foreach (WatchlistItem::where('follow', 1)->get() as $i)    $followed[Company::key($i->com_id)] = true;
 
-        $rows = $active->map(fn ($t) => self::row($t, $signals[$t->signal_id] ?? null, $kite['ltps'][$t->exchange . ':' . $t->symbol] ?? KiteService::NO_LTP, isset($followed[$t->exchange . ':' . $t->symbol])))->values();
+        $rows = $active->map(fn ($t) => self::row($t, $signals[$t->signal_id] ?? null, $kite['ltps'][$t->kite_key] ?? KiteService::NO_LTP, isset($followed[$t->exchange . ':' . $t->symbol])))->values();
 
         $open = $rows->where('status', 'open');
         $summary = [

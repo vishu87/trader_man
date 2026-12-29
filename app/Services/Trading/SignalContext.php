@@ -22,11 +22,11 @@ class SignalContext
     const MIN_DAILY = 60;       // below this there is not enough history to say anything useful
 
     /** @return array{daily: array, weekly: array, monthly: array} each oldest -> newest, as float arrays */
-    public static function loadCandles(string $exchange, string $symbol): array
+    public static function loadCandles(int $comId): array
     {
-        $load = function (string $tf, int $n) use ($exchange, $symbol) {
+        $load = function (string $tf, int $n) use ($comId) {
             return DB::table('stock_candles')
-                ->where('exchange', $exchange)->where('symbol', $symbol)->where('timeframe', $tf)
+                ->where('com_id', $comId)->where('timeframe', $tf)
                 ->orderByDesc('date')->limit($n)->get()->reverse()->values()
                 ->map(fn ($r) => [
                     'date'   => $r->date,

@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\Response;
 use Illuminate\Support\Facades\Validator;
 use App\Models\User;
 use App\Models\AppSetting;
+use App\Models\Company;
 use App\Models\PaperTrade;
 use App\Models\PortfolioBucket;
 use App\Models\PortfolioHolding;
@@ -33,20 +34,22 @@ class TradeController extends Controller
         [$exchange, $symbol, $error] = $this->symbolFrom($request);
         if ($error) return $error;
 
-        PaperTradeService::settle($exchange, $symbol);   // bring this stock's paper trade up to date first
+        $cid = Company::lookup($symbol, $exchange)->id ?? 0;
+        if ($cid) PaperTradeService::settle($cid);   // bring this stock's paper trade up to date first
 
-        $quote = KiteService::getLtps([$exchange . ':' . $symbol]);
-        $ltp   = $quote['ltps'][$exchange . ':' . $symbol] ?? KiteService::NO_LTP;
+        $kiteKey = Company::lookup($symbol, $exchange)->kite_key ?? ($exchange . ':' . $symbol);
+        $quote = KiteService::getLtps([$kiteKey]);
+        $ltp   = $quote['ltps'][$kiteKey] ?? KiteService::NO_LTP;
 
-        $paper = PaperTrade::where('exchange', $exchange)->where('symbol', $symbol)->orderByDesc('id')->first();
+        $paper = PaperTrade::where('com_id', $cid)->orderByDesc('id')->first();
 
         return Response::json([
             'success'        => true,
             'ltp'            => $ltp,
             'max_loss'       => AppSetting::maxLossPerTrade(),
-            'holding'        => $this->holding($exchange, $symbol),
-            'plan'           => $this->plan($exchange, $symbol),
-            'signals'        => TradeSignal::where('exchange', $exchange)->where('symbol', $symbol)->orderByDesc('id')->limit(5)->get()->map(fn ($s) => $this->signalPayload($s))->all(),
+            'holding'        => $this->holding($cid),
+            'plan'           => $this->plan($cid),
+            'signals'        => TradeSignal::where('com_id', $cid)->orderByDesc('id')->limit(5)->get()->map(fn ($s) => $this->signalPayload($s))->all(),
             'paper_trade'    => $paper ? $this->paperPayload($paper) : null,
             'stats'          => PaperTradeService::stats(),
             'api_key_set'    => SignalAnalyst::keySet(),
@@ -70,9 +73,11 @@ class TradeController extends Controller
         if ($error) return $error;
 
         // only stocks you actually track: an analysis costs money, so it is not open to any symbol
-        $holding = $this->holding($exchange, $symbol);
-        $item    = WatchlistItem::where('exchange', $exchange)->where('symbol', $symbol)->first();
-        if (!$holding && !$item && !PortfolioHolding::where('exchange', $exchange)->where('zerodha_symbol', $symbol)->exists()) {
+        $company = Company::lookup($symbol, $exchange);
+        $cid     = $company->id ?? 0;
+        $holding = $this->holding($cid);
+        $item    = WatchlistItem::where('com_id', $cid)->first();
+        if (!$company || (!$holding && !$item && !PortfolioHolding::where('com_id', $cid)->exists())) {
             return $this->fail("{$exchange}:{$symbol} is not in your portfolio or any watchlist");
         }
 
@@ -82,10 +87,10 @@ class TradeController extends Controller
 
         // a recent answer is reused rather than paid for twice (unless the user insists)
         if (!$request->boolean('force')) {
-            $recent = TradeSignal::where('exchange', $exchange)->where('symbol', $symbol)
+            $recent = TradeSignal::where('com_id', $cid)
                 ->where('created_at', '>=', now()->subMinutes(self::REUSE_MINUTES))->orderByDesc('id')->first();
             if ($recent) {
-                return Response::json(['success' => true, 'reused' => true, 'signal' => $this->signalPayload($recent), 'paper_trade' => $this->latestPaper($exchange, $symbol), 'message' => 'Analysed ' . $recent->created_at->diffForHumans() . ' — showing that one'], 200);
+                return Response::json(['success' => true, 'reused' => true, 'signal' => $this->signalPayload($recent), 'paper_trade' => $this->latestPaper($cid), 'message' => 'Analysed ' . $recent->created_at->diffForHumans() . ' — showing that one'], 200);
             }
         }
 
@@ -94,20 +99,20 @@ class TradeController extends Controller
             return $this->fail("Daily limit of {$cap} analyses reached (AI_MAX_ANALYSES_PER_DAY) — it resets tomorrow");
         }
 
-        $candles = SignalContext::loadCandles($exchange, $symbol);
+        $candles = SignalContext::loadCandles($cid);
         if (count($candles['daily']) < SignalContext::MIN_DAILY) {
             return $this->fail('Not enough candle history for ' . $symbol . ' yet (' . count($candles['daily']) . ' daily candles, need ' . SignalContext::MIN_DAILY . ') — sync candles first');
         }
 
         // live price, falling back to the last close
-        $quote = KiteService::getLtps([$exchange . ':' . $symbol]);
-        $ltp   = $quote['ltps'][$exchange . ':' . $symbol] ?? KiteService::NO_LTP;
+        $quote = KiteService::getLtps([$company->kite_key]);
+        $ltp   = $quote['ltps'][$company->kite_key] ?? KiteService::NO_LTP;
         $price = $ltp > 0 ? (float) $ltp : (float) end($candles['daily'])['close'];
         $maxLoss = AppSetting::maxLossPerTrade();
 
-        $plan = $this->plan($exchange, $symbol);
+        $plan = $this->plan($cid);
         $context = SignalContext::render($exchange, $symbol, $candles, [
-            'name' => $item->name ?? null, 'ltp' => $price, 'max_loss' => $maxLoss,
+            'name' => $company->name, 'ltp' => $price, 'max_loss' => $maxLoss,
             'holding' => $holding ? ['qty' => $holding['quantity'], 'avg' => $holding['avg_price'], 'buckets' => implode(', ', $holding['buckets'])] : null,
             'plan' => ($plan && ($plan['buy_price'] !== null || $plan['stop_loss'] !== null)) ? ['buy' => $plan['buy_price'], 'stop_loss' => $plan['stop_loss']] : null,
         ]);
@@ -122,7 +127,7 @@ class TradeController extends Controller
         $risk = RiskRules::apply($answer['data'], $price, $maxLoss);
 
         $signal = TradeSignal::create([
-            'exchange' => $exchange, 'symbol' => $symbol, 'action' => $risk['action'],
+            'com_id' => $cid, 'action' => $risk['action'],
             'pattern' => mb_substr((string) ($answer['data']['pattern'] ?? ''), 0, 150),
             'confidence' => $risk['confidence'],
             'entry_price' => $risk['entry'], 'stop_loss' => $risk['stop'], 'target_price' => $risk['target'],
@@ -160,10 +165,11 @@ class TradeController extends Controller
         if ($buy === false || $sl === false || ($buy !== null && $buy <= 0) || ($sl !== null && $sl <= 0)) return $this->fail('Buy price and stop loss must be positive numbers');
         if ($buy !== null && $sl !== null && $sl >= $buy) return $this->fail('Stop loss must be below the buy price');
 
-        $count = WatchlistItem::where('exchange', $exchange)->where('symbol', $symbol)->update(['buy_price' => $buy, 'stop_loss' => $sl, 'updated_at' => now()]);
+        $cid = Company::lookup($symbol, $exchange)->id ?? 0;
+        $count = WatchlistItem::where('com_id', $cid)->update(['buy_price' => $buy, 'stop_loss' => $sl, 'updated_at' => now()]);
         if ($count === 0) return $this->fail("{$exchange}:{$symbol} is not in any watchlist — add it to one to keep a plan");
 
-        return Response::json(['success' => true, 'message' => 'Plan saved', 'plan' => $this->plan($exchange, $symbol)], 200);
+        return Response::json(['success' => true, 'message' => 'Plan saved', 'plan' => $this->plan($cid)], 200);
     }
 
     // ─── Helpers ─────────────────────────────────────────────────────────────
@@ -189,9 +195,9 @@ class TradeController extends Controller
     }
 
     /** What the user owns of this stock (tracking-only and empty placeholders are not "owned"). */
-    private function holding(string $exchange, string $symbol): ?array
+    private function holding(int $cid): ?array
     {
-        $rows = PortfolioHolding::where('exchange', $exchange)->where('zerodha_symbol', $symbol)
+        $rows = PortfolioHolding::where('com_id', $cid)
             ->where('is_tracking', 0)->where('quantity', '>', 0)->get();
         if ($rows->isEmpty()) return null;
 
@@ -206,9 +212,9 @@ class TradeController extends Controller
     }
 
     /** The user's own buy price / stop loss from the watchlist, if any. */
-    private function plan(string $exchange, string $symbol): ?array
+    private function plan(int $cid): ?array
     {
-        $items = WatchlistItem::where('exchange', $exchange)->where('symbol', $symbol)->get();
+        $items = WatchlistItem::where('com_id', $cid)->get();
         if ($items->isEmpty()) return null;
 
         $item = $items->first(fn ($i) => $i->buy_price !== null || $i->stop_loss !== null) ?? $items->first();
@@ -219,9 +225,9 @@ class TradeController extends Controller
         ];
     }
 
-    private function latestPaper(string $exchange, string $symbol): ?array
+    private function latestPaper(int $cid): ?array
     {
-        $t = PaperTrade::where('exchange', $exchange)->where('symbol', $symbol)->orderByDesc('id')->first();
+        $t = PaperTrade::where('com_id', $cid)->orderByDesc('id')->first();
         return $t ? $this->paperPayload($t) : null;
     }
 

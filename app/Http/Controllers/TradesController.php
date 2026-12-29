@@ -8,6 +8,7 @@ use Illuminate\Support\Facades\Response;
 use Illuminate\Support\Facades\Validator;
 use Inertia\Inertia;
 use App\Models\User;
+use App\Models\Company;
 use App\Models\Trade;
 use App\Models\TradeAction;
 use App\Models\ZerodhaTrade;
@@ -55,7 +56,7 @@ class TradesController extends Controller
     {
         User::AuthenticateUser($request->header('apiToken'));
 
-        $trades  = Trade::orderBy('symbol')->orderByDesc('id')->get();
+        $trades  = Trade::get()->sortBy([fn ($a, $b) => strcmp((string) $a->symbol, (string) $b->symbol), fn ($a, $b) => $b->id <=> $a->id])->values();
         $actions = TradeAction::whereIn('trade_id', $trades->pluck('id'))->get()->groupBy('trade_id');
 
         // live prices only for what is still held in an active trade; the last stored close stands in when Kite has none
@@ -63,13 +64,13 @@ class TradesController extends Controller
         $ledgers = [];
         foreach ($trades as $t) {
             $ledgers[$t->id] = TradeLedger::compute(($actions[$t->id] ?? collect())->map(fn ($a) => self::actionArray($a))->all());
-            if ($ledgers[$t->id]['qty'] > 0) $held[$t->exchange . ':' . $t->symbol] = true;
+            if ($ledgers[$t->id]['qty'] > 0) $held[$t->kite_key] = true;
         }
         $kite = KiteService::getLtps(array_keys($held), $request->boolean('refresh'));
 
         $rows = $trades->map(function ($t) use ($ledgers, $kite, $held) {
             $led = $ledgers[$t->id];
-            $key = $t->exchange . ':' . $t->symbol;
+            $key = $t->kite_key;
             $ltp = isset($held[$key]) ? ($kite['ltps'][$key] ?? KiteService::NO_LTP) : KiteService::NO_LTP;
 
             $price = null; $source = null;
@@ -121,7 +122,7 @@ class TradesController extends Controller
 
     private static function lastClose(Trade $t): ?float
     {
-        $c = DB::table('stock_candles')->where('exchange', $t->exchange)->where('symbol', $t->symbol)->where('timeframe', 'daily')->orderByDesc('date')->value('close');
+        $c = DB::table('stock_candles')->where('com_id', $t->com_id)->where('timeframe', 'daily')->orderByDesc('date')->value('close');
         return $c !== null ? (float) $c : null;
     }
 
@@ -156,7 +157,8 @@ class TradesController extends Controller
         $symbol   = strtoupper(trim($request->symbol));
         if (!preg_match('/^[A-Z0-9&\-\._ ]{1,50}$/', $symbol)) return $this->fail('That does not look like a trading symbol');
 
-        if (Trade::where('exchange', $exchange)->where('symbol', $symbol)->where('status', 'active')->exists()) {
+        $company = Company::resolve($symbol, $exchange);   // a stock we have not seen yet becomes a new company
+        if (Trade::where('com_id', $company->id)->where('status', 'active')->exists()) {
             return $this->fail("{$exchange}:{$symbol} already has an active trade — add its buys and sells there, or archive it first");
         }
 
@@ -165,9 +167,9 @@ class TradesController extends Controller
             return $this->fail('For a first buy, enter both the quantity and the price (or leave both empty)');
         }
 
-        $trade = DB::transaction(function () use ($request, $exchange, $symbol, $hasFirst) {
+        $trade = DB::transaction(function () use ($request, $company, $hasFirst) {
             $trade = Trade::create([
-                'exchange' => $exchange, 'symbol' => $symbol, 'status' => 'active',
+                'com_id' => $company->id, 'status' => 'active',
                 'notes' => trim((string) $request->notes) ?: null, 'created_at' => now(), 'updated_at' => now(),
             ]);
             if ($hasFirst) {
@@ -195,7 +197,7 @@ class TradesController extends Controller
         if (!$validator->passes()) return $this->fail($validator->errors()->first());
 
         $orderKey = "COALESCE(order_id, CONCAT('t', trade_id))";
-        $orders = ZerodhaTrade::where('symbol', strtoupper(trim($request->symbol)))->where('exchange', $request->exchange ?: 'NSE')
+        $orders = ZerodhaTrade::where('com_id', Company::lookup($request->symbol, $request->exchange ?: 'NSE')->id ?? 0)
             ->selectRaw("trade_date, trade_type, {$orderKey} AS order_key, SUM(quantity) AS qty, SUM(quantity * price) AS value, MAX(executed_at) AS last_at")
             ->groupBy('trade_date', 'trade_type', DB::raw($orderKey))
             ->orderByDesc('trade_date')->orderByDesc('last_at')->limit(15)->get();
@@ -222,7 +224,7 @@ class TradesController extends Controller
         $trade = Trade::find($request->id);
         if (!$trade) return $this->fail('That trade no longer exists');
 
-        if ($request->status === 'active' && Trade::where('exchange', $trade->exchange)->where('symbol', $trade->symbol)->where('status', 'active')->where('id', '!=', $trade->id)->exists()) {
+        if ($request->status === 'active' && Trade::where('com_id', $trade->com_id)->where('status', 'active')->where('id', '!=', $trade->id)->exists()) {
             return $this->fail("{$trade->exchange}:{$trade->symbol} already has another active trade — archive that one first");
         }
 
@@ -325,7 +327,7 @@ class TradesController extends Controller
     {
         User::AuthenticateUser($request->header('apiToken'));
 
-        $symbols = Trade::where('status', 'active')->pluck('symbol')->unique()->values()->all();
+        $symbols = Trade::where('status', 'active')->get()->map(fn ($t) => $t->zerodha_symbol)->unique()->values()->all();
         if (!$symbols) return $this->fail('There are no active trades to sync');
 
         $tok = \App\Services\KiteService::syncToken();

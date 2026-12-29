@@ -3,9 +3,12 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use App\Models\Concerns\HasCompany;
 
 class PortfolioHolding extends Model
 {
+    use HasCompany;
+
     protected $table = 'portfolio_holdings';
     protected $guarded = [];
 }

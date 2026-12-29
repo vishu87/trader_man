@@ -6,6 +6,7 @@ use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
 use App\Models\Watchlist;
+use App\Models\Company;
 use App\Models\WatchlistItem;
 
 /**
@@ -224,13 +225,13 @@ class IpoFetcher
                     continue;
                 }
 
-                $item = WatchlistItem::where('watchlist_id', $list->id)
-                    ->where('exchange', $row['exchange'])->where('symbol', $row['symbol'])->first();
+                $company = Company::lookup($row['symbol'], $row['exchange']);
+                $item = $company ? WatchlistItem::where('watchlist_id', $list->id)->where('com_id', $company->id)->first() : null;
 
                 if (!empty($row['sme'])) {
                     if (!$item) { $skipped++; continue; }
                     if ($item->buy_price !== null || $item->stop_loss !== null || $item->follow || $item->rating || trim((string) $item->comment) !== '') {
-                        $keptSme[] = $item->symbol;
+                        $keptSme[] = $company->symbol;
                     } else {
                         if (!$dry) $item->delete();
                         $removed++;
@@ -244,10 +245,11 @@ class IpoFetcher
                         $skipped++;
                         continue;
                     }
-                    if (!$dry) WatchlistItem::create([
-                        'watchlist_id' => $list->id, 'exchange' => $row['exchange'], 'symbol' => $row['symbol'],
-                        'name' => mb_substr($row['name'], 0, 150), 'listing_date' => $row['listing_date'],
-                    ]);
+                    if (!$dry) {
+                        // the company is the central record (name + listing date live there); a symbol we have not seen becomes a new company
+                        $company = Company::resolve($row['symbol'], $row['exchange'], ['name' => mb_substr($row['name'], 0, 150), 'listing_date' => $row['listing_date']]);
+                        WatchlistItem::create(['watchlist_id' => $list->id, 'com_id' => $company->id]);
+                    }
                     $added++;
                     continue;
                 }
@@ -256,12 +258,12 @@ class IpoFetcher
                 if (!$updateExisting) continue;
 
                 $name = mb_substr($row['name'], 0, 150);
-                $changed = ($item->name !== $name) || ($row['listing_date'] !== null && (string) $item->listing_date?->toDateString() !== $row['listing_date']);
+                $changed = ($company->name !== $name) || ($row['listing_date'] !== null && (string) $company->listing_date?->toDateString() !== $row['listing_date']);
                 if ($changed) {
-                    $item->name = $name;
+                    $company->name = $name;
                     // a date we could not read must never wipe a good one
-                    if ($row['listing_date'] !== null) $item->listing_date = $row['listing_date'];
-                    if (!$dry) $item->save();
+                    if ($row['listing_date'] !== null) $company->listing_date = $row['listing_date'];
+                    if (!$dry) $company->save();
                     $updated++;
                 }
             }

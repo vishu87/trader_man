@@ -17,7 +17,7 @@ class RebuildFibs extends Command
         $n = 0;
         foreach (SymbolFib::all() as $fib) {
             FibService::store(
-                $fib->exchange, $fib->symbol,
+                $fib->com_id,
                 ['low' => (float) $fib->low_price, 'high' => (float) $fib->high_price, 'direction' => $fib->direction],
                 [
                     'label' => $fib->label, 'low_date' => $fib->low_date ? substr((string) $fib->low_date, 0, 10) : null,

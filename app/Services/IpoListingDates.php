@@ -5,6 +5,7 @@ namespace App\Services;
 use Illuminate\Support\Facades\DB;
 use App\Models\Watchlist;
 use App\Models\WatchlistItem;
+use App\Models\Company;
 
 /**
  * Manual backfill of the IPO watchlist's listing dates from the candles ALREADY stored (the normal route is python/candle_storage.py, which does the
@@ -31,18 +32,19 @@ class IpoListingDates
         if (!$list) return $out;
 
         $since = date('Y-m-d', strtotime(($today ?? date('Y-m-d')) . ' -' . self::LISTING_WITHIN_DAYS . ' days'));
-        $items = WatchlistItem::where('watchlist_id', $list->id)->orderBy('symbol')->get();
+        $items = WatchlistItem::with('company')->where('watchlist_id', $list->id)->get()->sortBy(fn ($i) => $i->company->symbol)->values();
         $out['checked'] = $items->count();
 
         foreach ($items as $item) {
-            $first = DB::table('stock_candles')->where('exchange', $item->exchange)->where('symbol', $item->symbol)->where('timeframe', 'daily')->min('date');
-            $had = $item->listing_date?->toDateString();
-            if (!$first) { if ($had === null) { $out['waiting'][] = $item->symbol; $log("{$item->symbol}: no candles yet — not listed (or not synced yet)"); } continue; }
+            $company = $item->company;
+            $first = DB::table('stock_candles')->where('com_id', $company->id)->where('timeframe', 'daily')->min('date');
+            $had = $company->listing_date?->toDateString();
+            if (!$first) { if ($had === null) { $out['waiting'][] = $company->symbol; $log("{$company->symbol}: no candles yet — not listed (or not synced yet)"); } continue; }
             if ($first < $since || $first === $had) continue;
 
-            if ($had === null) $out['filled'][$item->symbol] = $first; else $out['fixed'][$item->symbol] = [$had, $first];
-            $log("{$item->symbol}: " . ($had === null ? "listed {$first}" : "listing date {$had} → {$first}") . ($apply ? '' : ' (dry run)'));
-            if ($apply) { $item->listing_date = $first; $item->save(); }
+            if ($had === null) $out['filled'][$company->symbol] = $first; else $out['fixed'][$company->symbol] = [$had, $first];
+            $log("{$company->symbol}: " . ($had === null ? "listed {$first}" : "listing date {$had} → {$first}") . ($apply ? '' : ' (dry run)'));
+            if ($apply) { $company->listing_date = $first; $company->save(); }
         }
 
         return $out;

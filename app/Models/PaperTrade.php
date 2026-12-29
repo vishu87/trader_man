@@ -3,9 +3,12 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use App\Models\Concerns\HasCompany;
 
 class PaperTrade extends Model
 {
+    use HasCompany;
+
     protected $table = 'paper_trades';
     protected $guarded = [];
     public $timestamps = false;

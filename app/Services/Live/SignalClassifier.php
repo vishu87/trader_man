@@ -45,11 +45,11 @@ class SignalClassifier
     {
         $out = ['verdict' => 'nodata', 'score' => null, 'candle_at' => $target->format('Y-m-d H:i:s'), 'price' => null, 'ltp' => null, 'fails' => [], 'note' => '', 'f' => null, 'row' => null];
 
-        $five = $this->broker->recentCandles($s->symbol, self::CANDLES);
+        $five = $this->broker->recentCandles($s->zerodha_symbol, self::CANDLES);
         $S = SignalQuality::prepare($five);
         if (!isset($S['ts'][$out['candle_at']])) { $out['note'] = 'the ' . $target->format('H:i') . ' candle is not available from the broker'; return $out; }
 
-        $daily = $this->broker->dailyHistory($s->symbol, self::SESSIONS);
+        $daily = $this->broker->dailyHistory($s->zerodha_symbol, self::SESSIONS);
         $p = LiveConfig::qualityParams($cfg);
         $dcache = [];
         $row = SignalQuality::evaluate(['signal_at' => $out['candle_at'], 'symbol' => $s->symbol, 'market_cap' => $s->market_cap], $S, $daily, $dcache, $p);
@@ -58,7 +58,7 @@ class SignalClassifier
         $out['price'] = $row['f']['price'] ?? null;
 
         // the live price must still be near the candle that was judged
-        $ltp = $this->broker->ltp([$s->symbol])[$s->symbol] ?? null;
+        $ltp = $this->broker->ltp([$s->zerodha_symbol])[$s->zerodha_symbol] ?? null;
         $out['ltp'] = $ltp;
         if ($out['verdict'] === 'enter' && $ltp !== null && $out['price'] && $ltp > $out['price'] * (1 + self::DRIFT_PCT / 100)) {
             $out['verdict'] = 'watch';

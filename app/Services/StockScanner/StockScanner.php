@@ -4,6 +4,7 @@ namespace App\Services\StockScanner;
 
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
+use App\Models\Company;
 use App\Models\Watchlist;
 use App\Models\WatchlistItem;
 
@@ -37,8 +38,8 @@ class StockScanner
 
         $out = [];
         foreach ($q->get() as $i) {
-            $k = $i->exchange . ':' . $i->symbol;
-            $out[$k] ??= ['key' => $k, 'exchange' => $i->exchange, 'symbol' => $i->symbol, 'name' => $i->name, 'lists' => [], 'rating' => null];
+            $k = Company::key($i->com_id);
+            $out[$k] ??= ['key' => $k, 'com_id' => $i->com_id, 'exchange' => $i->exchange, 'symbol' => $i->symbol, 'name' => $i->name, 'lists' => [], 'rating' => null];
             $out[$k]['lists'][] = $names[$i->watchlist_id] ?? '—';
             if ($i->rating !== null) $out[$k]['rating'] = max((int) $out[$k]['rating'], (int) $i->rating);
         }
@@ -62,25 +63,22 @@ class StockScanner
     /** Hands the candles to $fn a chunk of CHUNK symbols at a time: $fn(['NSE:INFY' => [row, ...], ...]), each oldest first. Symbols with no candles are not in the array. */
     public static function eachChunk(array $universe, string $timeframe, ?string $since, callable $fn): void
     {
-        $by = [];
-        foreach ($universe as $u) $by[$u['exchange']][] = $u['symbol'];
+        $ids = array_values(array_unique(array_filter(array_column($universe, 'com_id'))));
 
         $since = $since ?? date('Y-m-d', strtotime('-' . self::HISTORY_YEARS . ' years'));
-        foreach ($by as $exchange => $symbols) {
-            foreach (array_chunk($symbols, self::CHUNK) as $chunk) {
-                $out = [];
-                $rows = DB::table('stock_candles')->where('exchange', $exchange)->where('timeframe', $timeframe)->whereIn('symbol', $chunk)
-                    ->where('date', '>=', $since)->orderBy('symbol')->orderBy('date')
-                    ->get(['symbol', 'date', 'open', 'high', 'low', 'close', 'volume', 'bb_high']);
-                foreach ($rows as $r) {
-                    $out[$exchange . ':' . $r->symbol][] = [
-                        'date' => $r->date, 'open' => (float) $r->open, 'high' => (float) $r->high, 'low' => (float) $r->low, 'close' => (float) $r->close,
-                        'volume' => (int) $r->volume, 'bb_high' => $r->bb_high !== null ? (float) $r->bb_high : null,
-                    ];
-                }
-                unset($rows);
-                $fn($out);
+        foreach (array_chunk($ids, self::CHUNK) as $chunk) {
+            $out = [];
+            $rows = DB::table('stock_candles')->where('timeframe', $timeframe)->whereIn('com_id', $chunk)
+                ->where('date', '>=', $since)->orderBy('com_id')->orderBy('date')
+                ->get(['com_id', 'date', 'open', 'high', 'low', 'close', 'volume', 'bb_high']);
+            foreach ($rows as $r) {
+                $out[Company::key($r->com_id)][] = [
+                    'date' => $r->date, 'open' => (float) $r->open, 'high' => (float) $r->high, 'low' => (float) $r->low, 'close' => (float) $r->close,
+                    'volume' => (int) $r->volume, 'bb_high' => $r->bb_high !== null ? (float) $r->bb_high : null,
+                ];
             }
+            unset($rows);
+            $fn($out);
         }
     }
 
@@ -108,14 +106,14 @@ class StockScanner
                 $r = $scannerClass::evaluate($rows, $params);
                 if ($r['status'] === 'no_data') { $noData++; continue; }
                 if ($r['score'] < $floor) continue;
-                $results[] = ['exchange' => $u['exchange'], 'symbol' => $u['symbol'], 'name' => $u['name'], 'lists' => array_values(array_unique($u['lists'])), 'rating' => $u['rating']] + $r['facts'];
+                $results[] = ['com_id' => $u['com_id'], 'exchange' => $u['exchange'], 'symbol' => $u['symbol'], 'name' => $u['name'], 'lists' => array_values(array_unique($u['lists'])), 'rating' => $u['rating']] + $r['facts'];
             }
         });
         $noCandles = count($universe) - $withCandles;   // symbols with no candle at all never reach the callback
 
         // latest daily close + its date for the matches only (the "price now", and how fresh it is)
         foreach ($results as &$m) {
-            $d = DB::table('stock_candles')->where('exchange', $m['exchange'])->where('symbol', $m['symbol'])->where('timeframe', 'daily')->orderByDesc('date')->first(['date', 'close']);
+            $d = DB::table('stock_candles')->where('com_id', $m['com_id'])->where('timeframe', 'daily')->orderByDesc('date')->first(['date', 'close']);
             $m['price'] = $d ? round((float) $d->close, 2) : null;
             $m['price_date'] = $d->date ?? null;
         }
@@ -128,7 +126,8 @@ class StockScanner
     public static function check(string $scannerClass, string $exchange, string $symbol, array $params = []): array
     {
         $timeframe = $scannerClass::TIMEFRAME;
-        $rows = self::candles([['exchange' => $exchange, 'symbol' => $symbol]], $timeframe, self::since($scannerClass))[$exchange . ':' . $symbol] ?? [];
+        $company = Company::lookup($symbol, $exchange);
+        $rows = $company ? (self::candles([['com_id' => $company->id]], $timeframe, self::since($scannerClass))[Company::key($company->id)] ?? []) : [];
         if (!$rows) return ['status' => 'no_data', 'score' => null, 'passed' => 0, 'total' => 0, 'checks' => [], 'facts' => null, 'message' => "No {$timeframe} candles stored for {$exchange}:{$symbol} — is it in a watchlist, and have its candles been synced?"];
         return $scannerClass::evaluate($rows, $params);
     }
@@ -145,7 +144,7 @@ class StockScanner
         while ($close->isWeekend()) $close->subDay();
 
         $synced = [];
-        foreach (DB::table('stock_candle_sync')->get(['exchange', 'symbol', 'synced_at']) as $s) $synced[$s->exchange . ':' . $s->symbol] = $s->synced_at;
+        foreach (DB::table('stock_candle_sync')->get(['com_id', 'synced_at']) as $s) $synced[Company::key($s->com_id)] = $s->synced_at;
 
         $stale = 0; $last = null;
         foreach ($universe as $k => $u) {

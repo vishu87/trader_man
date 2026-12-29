@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use Illuminate\Support\Facades\DB;
+use App\Models\Company;
 use App\Models\SymbolFib;
 use App\Models\SymbolFibLevel;
 
@@ -42,14 +43,14 @@ class FibService
      * @return array{low: float, high: float, direction: string}
      * @throws \RuntimeException with a message that is fine to show the user
      */
-    public static function swingFromDates(string $exchange, string $symbol, string $lowDate, string $highDate): array
+    public static function swingFromDates(int $comId, string $lowDate, string $highDate): array
     {
         if ($lowDate === $highDate) {
             throw new \RuntimeException('The low and the high are on the same day — pick two different dates');
         }
 
-        $low  = self::candleOn($exchange, $symbol, $lowDate);
-        $high = self::candleOn($exchange, $symbol, $highDate);
+        $low  = self::candleOn($comId, $lowDate);
+        $high = self::candleOn($comId, $highDate);
 
         return self::swing((float) $low->low, (float) $high->high, $lowDate < $highDate ? 'up' : 'down');
     }
@@ -70,16 +71,16 @@ class FibService
         return ['low' => $low, 'high' => $high, 'direction' => $direction];
     }
 
-    private static function candleOn(string $exchange, string $symbol, string $date)
+    private static function candleOn(int $comId, string $date)
     {
-        $base = DB::table('stock_candles')->where('exchange', $exchange)->where('symbol', $symbol)->where('timeframe', 'daily');
+        $base = DB::table('stock_candles')->where('com_id', $comId)->where('timeframe', 'daily');
 
         $c = (clone $base)->where('date', $date)->first(['date', 'low', 'high']);
         if ($c) return $c;
 
         // say what exists instead of just "not found": a weekend, a holiday or a symbol that was never synced
         if (!(clone $base)->exists()) {
-            throw new \RuntimeException("No daily candles stored for {$exchange}:{$symbol} yet — sync its candles first, or enter the prices by hand");
+            throw new \RuntimeException("No daily candles stored for " . Company::key($comId) . " yet — sync its candles first, or enter the prices by hand");
         }
         $before = (clone $base)->where('date', '<', $date)->orderByDesc('date')->value('date');
         $after  = (clone $base)->where('date', '>', $date)->orderBy('date')->value('date');
@@ -97,13 +98,13 @@ class FibService
      * @param array $meta   label, low_date, high_date, source, is_shown
      * @throws \RuntimeException
      */
-    public static function store(string $exchange, string $symbol, array $swing, array $meta, ?int $id = null): SymbolFib
+    public static function store(int $comId, array $swing, array $meta, ?int $id = null): SymbolFib
     {
-        if ($id === null && SymbolFib::where('exchange', $exchange)->where('symbol', $symbol)->count() >= self::MAX_PER_SYMBOL) {
+        if ($id === null && SymbolFib::where('com_id', $comId)->count() >= self::MAX_PER_SYMBOL) {
             throw new \RuntimeException('Up to ' . self::MAX_PER_SYMBOL . ' Fibonacci swings per symbol — delete one first');
         }
 
-        return DB::transaction(function () use ($exchange, $symbol, $swing, $meta, $id) {
+        return DB::transaction(function () use ($comId, $swing, $meta, $id) {
             $values = [
                 'label' => ($meta['label'] ?? '') !== '' ? mb_substr((string) $meta['label'], 0, 60) : null,
                 'direction' => $swing['direction'], 'low_price' => $swing['low'], 'high_price' => $swing['high'],
@@ -112,16 +113,16 @@ class FibService
             ];
 
             if ($id !== null) {
-                $fib = SymbolFib::where('id', $id)->where('exchange', $exchange)->where('symbol', $symbol)->first();
+                $fib = SymbolFib::where('id', $id)->where('com_id', $comId)->first();
                 if (!$fib) throw new \RuntimeException('That Fibonacci swing no longer exists');
                 $fib->update($values);
             } else {
-                $fib = SymbolFib::create(['exchange' => $exchange, 'symbol' => $symbol, 'created_at' => now()] + $values);
+                $fib = SymbolFib::create(['com_id' => $comId, 'created_at' => now()] + $values);
             }
 
             SymbolFibLevel::where('fib_id', $fib->id)->delete();
             SymbolFibLevel::insert(array_map(
-                fn ($l) => ['fib_id' => $fib->id, 'exchange' => $exchange, 'symbol' => $symbol] + $l,
+                fn ($l) => ['fib_id' => $fib->id, 'com_id' => $comId] + $l,
                 self::levels($swing['low'], $swing['high'], $swing['direction'])
             ));
 
@@ -155,9 +156,9 @@ class FibService
     }
 
     /** @return array<int, array> every swing of one symbol */
-    public static function forSymbol(string $exchange, string $symbol): array
+    public static function forSymbol(?int $comId): array
     {
-        return SymbolFib::with('levels')->where('exchange', $exchange)->where('symbol', $symbol)->orderBy('id')->get()
+        return SymbolFib::with('levels')->where('com_id', $comId ?? 0)->orderBy('id')->get()
             ->map(fn ($f) => self::payload($f))->all();
     }
 
@@ -165,22 +166,21 @@ class FibService
      * What a chart needs to draw every SHOWN swing of the given symbols: the swing itself (start → end, for the trendline) and its
      * levels (for the lines and the shaded bands between them).
      *
-     * @param array<int, array{exchange: string, symbol: string}>|null $symbols  (null = all symbols)
+     * @param array<int, array{com_id: ?int}>|null $symbols  (null = all companies)
      * @return array<string, array<int, array>> keyed 'NSE:INFY'
      */
     public static function chartLines(?array $symbols = null): array
     {
         $query = SymbolFib::with('levels')->where('is_shown', 1);
         if ($symbols !== null) {
-            if (!$symbols) return [];
-            $query->where(function ($q) use ($symbols) {
-                foreach ($symbols as $s) $q->orWhere(fn ($w) => $w->where('exchange', $s['exchange'])->where('symbol', $s['symbol']));
-            });
+            $ids = array_values(array_filter(array_column($symbols, 'com_id')));
+            if (!$ids) return [];
+            $query->whereIn('com_id', $ids);
         }
 
         $out = [];
         foreach ($query->orderBy('id')->get() as $fib) {
-            $out[$fib->exchange . ':' . $fib->symbol][] = self::chartSwing($fib);
+            $out[Company::key($fib->com_id)][] = self::chartSwing($fib);
         }
         return $out;
     }

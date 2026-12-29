@@ -635,3 +635,58 @@ CREATE TABLE `portfolio_adjustments` (
 ALTER TABLE `watchlist_items`
   ADD `yellow_weekly`  TINYINT NOT NULL DEFAULT 0,
   ADD `yellow_monthly` TINYINT NOT NULL DEFAULT 0;
+
+-- ============================================================================================
+-- COMPANIES REFACTOR — PHASE 1 (migration 2026_12_31_000001_companies_phase1)
+-- Central list of companies: ONE ROW PER EXCHANGE LISTING. zerodha_symbol, instrument_token, name, isin,
+-- listing_date and the yellow-candle flags live here only. Every symbol table gets `com_id` -> companies.id.
+-- Old columns stay until Phase 3 (2026_12_31_000002). scanner_* tables are intentionally untouched.
+-- ============================================================================================
+CREATE TABLE `companies` (
+  `id` INT NOT NULL AUTO_INCREMENT,
+  `exchange` VARCHAR(10) NOT NULL DEFAULT 'NSE',
+  `symbol` VARCHAR(50) NOT NULL,
+  `zerodha_symbol` VARCHAR(50) NULL DEFAULT NULL,   -- defaults to symbol; differs e.g. VIVIMEDLAB -> VIVIMEDLAB-BZ
+  `instrument_token` BIGINT NULL DEFAULT NULL,
+  `name` VARCHAR(150) NULL DEFAULT NULL,
+  `isin` VARCHAR(20) NULL DEFAULT NULL,
+  `listing_date` DATE NULL DEFAULT NULL,
+  `yellow_weekly` TINYINT NOT NULL DEFAULT 0,
+  `yellow_monthly` TINYINT NOT NULL DEFAULT 0,
+  `created_at` TIMESTAMP NULL DEFAULT NULL,
+  `updated_at` TIMESTAMP NULL DEFAULT NULL,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_companies_exchange_symbol` (`exchange`, `symbol`),
+  KEY `zerodha_symbol` (`exchange`, `zerodha_symbol`),
+  KEY `instrument_token` (`instrument_token`)
+) ENGINE=InnoDB;
+
+-- `com_id` INT NULL (+ index) added and backfilled on: chart_views, live_orders, live_positions, live_signal_duplicates,
+-- live_signals, paper_trades, portfolio_adjustments, portfolio_holdings, portfolio_removals, stock_candle_sync,
+-- stock_candles (index com_id,timeframe,date), symbol_fib_levels, symbol_fibs, trade_signals, trades, watchlist_items, zerodha_trades.
+-- (portfolio_not_mapped stays symbol-only: by definition those symbols are not mapped.)
+-- Backfill: match companies on (exchange, symbol), then (exchange, zerodha_symbol); symbol-only tables assume NSE.
+
+-- ============================================================================================
+-- COMPANIES REFACTOR — PHASE 3 (migration 2026_12_31_000002_companies_phase3_drop_old_columns)
+-- Run only once the code uses com_id and a backup exists. Refuses to run if any row has no com_id.
+-- Old columns dropped (their data lives in `companies`), old (exchange, symbol …) indexes replaced by com_id ones, com_id made NOT NULL
+-- (nullable on live_signals / live_signal_duplicates: a ChartInk name that is not a valid symbol is kept as a skipped row with no company).
+-- ============================================================================================
+-- chart_views             DROP exchange, symbol                     UNIQUE (com_id)
+-- live_orders             DROP symbol                               INDEX  (com_id)
+-- live_positions          DROP exchange, symbol                     INDEX  (com_id, status)
+-- live_signal_duplicates  DROP exchange, symbol                     UNIQUE (alert_name, com_id, triggered_at)
+-- live_signals            DROP exchange, symbol                     UNIQUE (alert_name, com_id, triggered_at)
+-- paper_trades            DROP exchange, symbol                     INDEX  (com_id)
+-- portfolio_adjustments   DROP exchange, symbol                     INDEX  (bucket_id, com_id)
+-- portfolio_holdings      DROP symbol, zerodha_symbol, exchange, instrument_token   UNIQUE (bucket_id, com_id)
+-- portfolio_removals      DROP symbol                               INDEX  (com_id)
+-- stock_candle_sync       DROP exchange, symbol                     UNIQUE (com_id)
+-- stock_candles           DROP exchange, symbol                     UNIQUE (com_id, timeframe, date)
+-- symbol_fib_levels       DROP exchange, symbol                     INDEX  (com_id, ratio)
+-- symbol_fibs             DROP exchange, symbol                     INDEX  (com_id)
+-- trade_signals           DROP exchange, symbol                     INDEX  (com_id, created_at)
+-- trades                  DROP exchange, symbol                     INDEX  (com_id)
+-- watchlist_items         DROP symbol, name, exchange, instrument_token, listing_date, yellow_weekly, yellow_monthly   UNIQUE (watchlist_id, com_id)
+-- zerodha_trades          DROP exchange, symbol, isin               UNIQUE (com_id, trade_date, trade_id), INDEX (com_id, trade_date)

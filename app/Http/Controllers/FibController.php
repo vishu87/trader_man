@@ -6,6 +6,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Response;
 use Illuminate\Support\Facades\Validator;
 use App\Models\User;
+use App\Models\Company;
 use App\Models\SymbolFib;
 use App\Services\FibService;
 
@@ -15,12 +16,12 @@ use App\Services\FibService;
  */
 class FibController extends Controller
 {
-    private function reply(string $exchange, string $symbol, string $message)
+    private function reply(?int $comId, string $message)
     {
         return Response::json([
             'success' => true, 'message' => $message,
-            'fibs'    => FibService::forSymbol($exchange, $symbol),
-            'chart'   => FibService::chartLines([['exchange' => $exchange, 'symbol' => $symbol]])[$exchange . ':' . $symbol] ?? [],
+            'fibs'    => FibService::forSymbol($comId),
+            'chart'   => FibService::chartLines([['com_id' => $comId]])[Company::key($comId)] ?? [],
         ], 200);
     }
 
@@ -36,7 +37,7 @@ class FibController extends Controller
         $validator = Validator::make($request->all(), ['symbol' => 'required|string|max:50', 'exchange' => 'nullable|in:NSE,BSE']);
         if (!$validator->passes()) return $this->fail($validator->errors()->first());
 
-        return $this->reply($request->exchange ?: 'NSE', strtoupper(trim($request->symbol)), '');
+        return $this->reply(Company::lookup($request->symbol, $request->exchange ?: 'NSE')->id ?? null, '');
     }
 
     /** Add a swing, or (with `id`) replace one. */
@@ -61,12 +62,12 @@ class FibController extends Controller
         ]);
         if (!$validator->passes()) return $this->fail($validator->errors()->first());
 
-        $exchange = $request->exchange ?: 'NSE';
-        $symbol   = strtoupper(trim($request->symbol));
+        // a swing can be drawn for any symbol — one that is not a company yet becomes one
+        $company = Company::resolve($request->symbol, $request->exchange ?: 'NSE');
 
         try {
             if ($request->mode === 'dates') {
-                $swing = FibService::swingFromDates($exchange, $symbol, $request->low_date, $request->high_date);
+                $swing = FibService::swingFromDates($company->id, $request->low_date, $request->high_date);
                 $meta  = ['low_date' => $request->low_date, 'high_date' => $request->high_date, 'source' => 'dates'];
             } else {
                 $swing = FibService::swing((float) $request->low_price, (float) $request->high_price, $request->direction ?: 'up');
@@ -74,12 +75,12 @@ class FibController extends Controller
             }
 
             $existing = $request->id ? SymbolFib::find($request->id) : null;
-            $fib = FibService::store($exchange, $symbol, $swing, $meta + ['label' => trim((string) $request->label), 'is_shown' => $existing ? $existing->is_shown : 1], $request->id ? (int) $request->id : null);
+            $fib = FibService::store($company->id, $swing, $meta + ['label' => trim((string) $request->label), 'is_shown' => $existing ? $existing->is_shown : 1], $request->id ? (int) $request->id : null);
         } catch (\RuntimeException $e) {
             return $this->fail($e->getMessage());
         }
 
-        return $this->reply($exchange, $symbol, 'Fibonacci levels saved (low ' . (float) $fib->low_price . ', high ' . (float) $fib->high_price . ')');
+        return $this->reply($company->id, 'Fibonacci levels saved (low ' . (float) $fib->low_price . ', high ' . (float) $fib->high_price . ')');
     }
 
     /** Show / hide a swing on the charts without deleting it. */
@@ -95,7 +96,7 @@ class FibController extends Controller
 
         $fib->update(['is_shown' => (int) $request->shown, 'updated_at' => now()]);
 
-        return $this->reply($fib->exchange, $fib->symbol, $request->shown ? 'Shown on the charts' : 'Hidden from the charts');
+        return $this->reply($fib->com_id, $request->shown ? 'Shown on the charts' : 'Hidden from the charts');
     }
 
     public function delete(Request $request)
@@ -110,6 +111,6 @@ class FibController extends Controller
 
         FibService::delete($fib);
 
-        return $this->reply($fib->exchange, $fib->symbol, 'Deleted');
+        return $this->reply($fib->com_id, 'Deleted');
     }
 }

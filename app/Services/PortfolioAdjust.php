@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use Illuminate\Support\Facades\DB;
+use App\Models\Company;
 use App\Models\PortfolioAdjustment;
 use App\Models\PortfolioBucket;
 use App\Models\PortfolioHolding;
@@ -24,19 +25,22 @@ class PortfolioAdjust
         if (count($p) !== 5) return null;
         [$exchange, $date, $symbol, $side, $orderKey] = $p;
 
-        $rows = ZerodhaTrade::where('exchange', $exchange)->where('trade_date', $date)->where('symbol', $symbol)->where('trade_type', $side)
+        $company = Company::lookup($symbol, $exchange);
+        if (!$company) return null;
+
+        $rows = ZerodhaTrade::where('com_id', $company->id)->where('trade_date', $date)->where('trade_type', $side)
             ->whereRaw("COALESCE(order_id, CONCAT('t', trade_id)) = ?", [$orderKey])->get();
         if ($rows->isEmpty()) return null;
 
         $qty = (int) $rows->sum('quantity');
         $value = $rows->sum(fn ($r) => $r->quantity * $r->price);
-        return ['key' => $key, 'exchange' => $exchange, 'date' => $date, 'symbol' => $symbol, 'side' => $side, 'qty' => $qty, 'price' => $qty > 0 ? round($value / $qty, 4) : 0.0];
+        return ['key' => $key, 'com_id' => $company->id, 'exchange' => $company->exchange, 'date' => $date, 'symbol' => $company->symbol, 'side' => $side, 'qty' => $qty, 'price' => $qty > 0 ? round($value / $qty, 4) : 0.0];
     }
 
     /** The bucket's holding of this stock: under our own name or under the Zerodha name. */
     public static function holdingIn(int $bucketId, string $symbol): ?PortfolioHolding
     {
-        return PortfolioHolding::where('bucket_id', $bucketId)->where(fn ($q) => $q->where('symbol', $symbol)->orWhere('zerodha_symbol', $symbol))->orderBy('id')->first();
+        return PortfolioHolding::where('bucket_id', $bucketId)->where('com_id', Company::lookup($symbol)->id ?? 0)->orderBy('id')->first();
     }
 
     /** The active (not undone) adjustment of an order, if any. */
@@ -57,7 +61,7 @@ class PortfolioAdjust
         if (!$bucket) return ['ok' => false, 'message' => 'Choose a bucket'];
         if ($done = self::appliedTo($key)) return ['ok' => false, 'message' => 'Already applied to bucket "' . $done->bucket_name . '" — undo that first to apply it somewhere else'];
 
-        $q = PortfolioHolding::where('bucket_id', $bucketId)->where(fn ($x) => $x->where('symbol', $order['symbol'])->orWhere('zerodha_symbol', $order['symbol']))->orderBy('id');
+        $q = PortfolioHolding::where('bucket_id', $bucketId)->where('com_id', $order['com_id'])->orderBy('id');
         $h = ($lock ? $q->lockForUpdate() : $q)->first();
         if ($h && $h->is_tracking) return ['ok' => false, 'message' => $order['symbol'] . ' is a tracking-only stock in "' . $bucket->name . '" — untrack it first, or choose another bucket'];
 
@@ -84,9 +88,9 @@ class PortfolioAdjust
             if (!$p['ok']) return $p;
             $o = $p['order']; $h = $p['holding']; $bucket = $p['bucket'];
 
-            $snapshot = $h ? json_encode($h->only(['bucket_id', 'symbol', 'zerodha_symbol', 'exchange', 'instrument_token', 'quantity', 'avg_price', 'checked', 'is_tracking', 'follow'])) : null;
+            $snapshot = $h ? json_encode($h->only(['bucket_id', 'com_id', 'quantity', 'avg_price', 'checked', 'is_tracking', 'follow'])) : null;
             if ($p['created']) {
-                $h = PortfolioHolding::create(['bucket_id' => $bucketId, 'symbol' => $o['symbol'], 'zerodha_symbol' => $o['symbol'], 'exchange' => $o['exchange'], 'quantity' => $p['after']['qty'], 'avg_price' => $p['after']['avg']]);
+                $h = PortfolioHolding::create(['bucket_id' => $bucketId, 'com_id' => $o['com_id'], 'quantity' => $p['after']['qty'], 'avg_price' => $p['after']['avg']]);
             } elseif ($p['removed']) {
                 $h->delete();
             } else {
@@ -96,7 +100,7 @@ class PortfolioAdjust
             }
 
             $adj = PortfolioAdjustment::create([
-                'order_key' => $key, 'exchange' => $o['exchange'], 'symbol' => $o['symbol'], 'side' => $o['side'], 'trade_date' => $o['date'],
+                'order_key' => $key, 'com_id' => $o['com_id'], 'side' => $o['side'], 'trade_date' => $o['date'],
                 'quantity' => $o['qty'], 'price' => $o['price'], 'bucket_id' => $bucketId, 'bucket_name' => $bucket->name, 'holding_id' => $h->id,   // also when it was just removed: Undo brings it back under the same id, so earlier adjustments of it still find it
                 'before_qty' => $p['before']['qty'] ?? 0, 'before_avg' => $p['before']['avg'] ?? 0, 'after_qty' => $p['after']['qty'], 'after_avg' => $p['after']['avg'],
                 'holding_created' => $p['created'] ? 1 : 0, 'holding_removed' => $p['removed'] ? 1 : 0, 'holding_snapshot' => $snapshot, 'created_at' => now(),
@@ -116,7 +120,7 @@ class PortfolioAdjust
             $same = fn ($h) => $h && (int) $h->quantity === (int) $a->after_qty && abs((float) $h->avg_price - (float) $a->after_avg) < 0.0001;
 
             if ($a->holding_removed) {
-                if (PortfolioHolding::where('bucket_id', $a->bucket_id)->where('symbol', $a->symbol)->exists()) return ['ok' => false, 'message' => $a->symbol . ' has been added to "' . $a->bucket_name . '" again since — fix it by hand on the Portfolio page'];
+                if (PortfolioHolding::where('bucket_id', $a->bucket_id)->where('com_id', $a->com_id)->exists()) return ['ok' => false, 'message' => $a->symbol . ' has been added to "' . $a->bucket_name . '" again since — fix it by hand on the Portfolio page'];
                 $snap = json_decode((string) $a->holding_snapshot, true);
                 if (!$snap) return ['ok' => false, 'message' => 'The old holding was not kept, so it cannot be restored'];
                 $snap['id'] = PortfolioHolding::where('id', $a->holding_id)->exists() ? null : $a->holding_id;

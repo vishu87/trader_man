@@ -22,12 +22,12 @@ class YellowCandles
         return $ma !== null && $ma > 0 && $close >= $open && $volume > $ma * self::VOLUME_X;
     }
 
-    /** @return array{weekly: int, monthly: int} the flags of one symbol */
-    public static function flags(string $exchange, string $symbol): array
+    /** @return array{weekly: int, monthly: int} the flags of one company */
+    public static function flags(int $comId): array
     {
         $out = [];
         foreach (array_keys(self::TIMEFRAMES) as $tf) {
-            $rows = DB::table('stock_candles')->where('exchange', $exchange)->where('symbol', $symbol)->where('timeframe', $tf)
+            $rows = DB::table('stock_candles')->where('com_id', $comId)->where('timeframe', $tf)
                 ->orderByDesc('date')->limit(2)->get(['open', 'close', 'volume', 'volume_ma21'])
                 ->map(fn ($r) => self::isYellow((float) $r->open, (float) $r->close, (float) $r->volume, $r->volume_ma21 !== null ? (float) $r->volume_ma21 : null))->all();
             $out[$tf] = !empty($rows[0]) ? 2 : (!empty($rows[1]) ? 1 : 0);
@@ -36,24 +36,21 @@ class YellowCandles
     }
 
     /**
-     * Set the flags of every watchlist symbol from the stored candles.
+     * Set the flags (companies.yellow_weekly / yellow_monthly) of every company that is on a watchlist, from the stored candles.
      * @return array{symbols: int, changed: int, yellow_weekly: int, yellow_monthly: int}
      */
     public static function run(bool $apply = true): array
     {
         $out = ['symbols' => 0, 'changed' => 0, 'yellow_weekly' => 0, 'yellow_monthly' => 0];
-        $have = [];
-        foreach (DB::table('watchlist_items')->get(['exchange', 'symbol', 'yellow_weekly', 'yellow_monthly']) as $r) $have[$r->exchange . ':' . $r->symbol][] = [(int) $r->yellow_weekly, (int) $r->yellow_monthly];
 
-        foreach ($have as $key => $rows) {
-            [$exchange, $symbol] = explode(':', $key, 2);
-            $f = self::flags($exchange, $symbol);
+        foreach (DB::table('companies')->whereIn('id', DB::table('watchlist_items')->select('com_id'))->get(['id', 'yellow_weekly', 'yellow_monthly']) as $c) {
+            $f = self::flags($c->id);
             $out['symbols']++;
             if ($f['weekly'] > 0) $out['yellow_weekly']++;
             if ($f['monthly'] > 0) $out['yellow_monthly']++;
-            if (array_filter($rows, fn ($x) => $x !== [$f['weekly'], $f['monthly']])) {
+            if ([(int) $c->yellow_weekly, (int) $c->yellow_monthly] !== [$f['weekly'], $f['monthly']]) {
                 $out['changed']++;
-                if ($apply) DB::table('watchlist_items')->where('exchange', $exchange)->where('symbol', $symbol)->update(['yellow_weekly' => $f['weekly'], 'yellow_monthly' => $f['monthly']]);
+                if ($apply) DB::table('companies')->where('id', $c->id)->update(['yellow_weekly' => $f['weekly'], 'yellow_monthly' => $f['monthly']]);
             }
         }
         return $out;

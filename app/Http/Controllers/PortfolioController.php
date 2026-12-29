@@ -10,6 +10,7 @@ use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use App\Models\User;
+use App\Models\Company;
 use App\Models\PortfolioBucket;
 use App\Models\PortfolioHolding;
 use App\Models\PortfolioNotMapped;
@@ -39,7 +40,7 @@ class PortfolioController extends Controller
         User::AuthenticateUser($request->header('apiToken'));
 
         $buckets  = PortfolioBucket::orderBy('sort_order')->orderBy('name')->get(['id', 'name', 'description', 'exclude_from_all']);
-        $holdings = PortfolioHolding::orderBy('symbol')->get();
+        $holdings = PortfolioHolding::with('company')->get()->sortBy(fn ($h) => $h->company->symbol ?? '')->values();
 
         // LTP is looked up with the Zerodha symbol
         $instruments = $holdings->map(fn ($h) => $this->instrument($h))->all();
@@ -53,9 +54,9 @@ class PortfolioController extends Controller
         // so only write when it is new — raw update keeps updated_at untouched.
         foreach ($holdings as $h) {
             $token = $kite['tokens'][$this->instrument($h)] ?? null;
-            if ($token && (int) $h->instrument_token !== $token) {
-                DB::table('portfolio_holdings')->where('id', $h->id)->update(['instrument_token' => $token]);
-                $h->instrument_token = $token;
+            if ($token && (int) $h->company->instrument_token !== $token) {
+                DB::table('companies')->where('id', $h->com_id)->update(['instrument_token' => $token]);
+                $h->company->instrument_token = $token;
             }
         }
 
@@ -72,16 +73,17 @@ class PortfolioController extends Controller
                 'id'             => $h->id,
                 'bucket_id'      => $h->bucket_id,
                 'bucket_name'    => $bucket_names[$h->bucket_id] ?? '—',
-                'symbol'         => $h->symbol,
-                'zerodha_symbol' => $h->zerodha_symbol,
-                'exchange'       => $h->exchange,
-                'instrument_token' => $h->instrument_token ? (int) $h->instrument_token : null,
+                'com_id'         => $h->com_id,
+                'symbol'         => $h->company->symbol,
+                'zerodha_symbol' => $h->company->zerodha_symbol,
+                'exchange'       => $h->company->exchange,
+                'instrument_token' => $h->company->instrument_token ? (int) $h->company->instrument_token : null,
                 'quantity'       => (int) $h->quantity,
                 'avg_price'      => (float) $h->avg_price,
                 'checked'        => (int) $h->checked,
                 'is_tracking'    => (int) $h->is_tracking,
                 'follow'         => (int) $h->follow,
-                'last_viewed'    => $viewed[$h->exchange . ':' . $h->zerodha_symbol] ?? null,
+                'last_viewed'    => $viewed[Company::key($h->com_id)] ?? null,
                 'ltp'            => $has_ltp ? $ltp : KiteService::NO_LTP,
                 'invested'       => $invested,
                 'current_value'  => $current,
@@ -112,11 +114,12 @@ class PortfolioController extends Controller
             ];
         })->values();
 
-        $removals = PortfolioRemoval::orderBy('symbol')->get()->map(function ($r) use ($groups, $aliases, $bucket_names) {
-            $held = $this->resolveGroup($groups, $aliases, $r->symbol);
+        $removals = PortfolioRemoval::get()->sortBy(fn ($r) => $r->company->zerodha_symbol ?? '')->values()->map(function ($r) use ($groups, $aliases, $bucket_names) {
+            $zsym = $r->company->zerodha_symbol ?? '';
+            $held = $this->resolveGroup($groups, $aliases, $zsym);
             return [
                 'id'           => $r->id,
-                'symbol'       => $r->symbol,
+                'symbol'       => $zsym,
                 'quantity'     => (int) $r->quantity,
                 'uploaded_qty' => (int) $r->uploaded_qty,
                 'bucket_qty'   => (int) $r->bucket_qty,
@@ -306,16 +309,13 @@ class PortfolioController extends Controller
 
         $validator = Validator::make(array_merge($request->all(), ['symbol' => $symbol]), [
             'bucket_id'      => 'required|integer|exists:portfolio_buckets,id',
-            'symbol'         => ['required', 'string', 'max:50',
-                                 Rule::unique('portfolio_holdings', 'symbol')->where('bucket_id', $request->bucket_id)->ignore($request->id)],
+            'symbol'         => ['required', 'string', 'max:50'],
             'zerodha_symbol' => 'nullable|string|max:50',
             'exchange'       => 'nullable|in:NSE,BSE',
             'quantity'       => 'required|integer|min:0',
             'avg_price'      => 'required|numeric|min:0',
             'is_tracking'    => 'nullable|in:0,1',
             'follow'         => 'nullable|in:0,1',
-        ], [
-            'symbol.unique' => 'This symbol already exists in the selected bucket',
         ]);
         if (!$validator->passes()) {
             return Response::json(['success' => false, 'message' => $validator->errors()->first()], 200);
@@ -328,18 +328,21 @@ class PortfolioController extends Controller
 
         $zerodha = strtoupper(trim((string) $request->zerodha_symbol));
 
-        $holding->bucket_id      = $request->bucket_id;
-        $holding->symbol         = $symbol;
-        $new_zerodha             = $zerodha !== '' ? $zerodha : $symbol;   // same as symbol unless told otherwise
-        $new_exchange            = $request->exchange ?: 'NSE';
+        // the company is the central record (zerodha symbol + token live there); an unknown symbol is added as a new company
+        $company = Company::resolve($symbol, $request->exchange ?: 'NSE');
 
-        // different instrument now → forget the old token; it is re-captured with the next LTP fetch
-        if ($holding->exists && ($holding->zerodha_symbol !== $new_zerodha || $holding->exchange !== $new_exchange)) {
-            $holding->instrument_token = null;
+        $duplicate = PortfolioHolding::where('bucket_id', $request->bucket_id)->where('com_id', $company->id)->when($request->id, fn ($q) => $q->where('id', '!=', $request->id))->exists();
+        if ($duplicate) {
+            return Response::json(['success' => false, 'message' => 'This symbol already exists in the selected bucket'], 200);
         }
 
-        $holding->zerodha_symbol = $new_zerodha;
-        $holding->exchange       = $new_exchange;
+        // a different Zerodha symbol was typed → the company now trades under that name; forget the old token, it is re-captured with the next LTP fetch
+        if ($zerodha !== '' && $company->zerodha_symbol !== $zerodha) {
+            $company->update(['zerodha_symbol' => $zerodha, 'instrument_token' => null]);
+        }
+
+        $holding->bucket_id      = $request->bucket_id;
+        $holding->com_id         = $company->id;
         $holding->quantity       = (int) $request->quantity;
         $holding->is_tracking    = $request->is_tracking ? 1 : 0;
         // only when sent, so API callers that don't know about the flag never reset it
@@ -441,7 +444,7 @@ class PortfolioController extends Controller
             PortfolioNotMapped::query()->delete();
             PortfolioRemoval::query()->delete();
 
-            [$groups, $aliases] = $this->indexHoldings(PortfolioHolding::where('is_tracking', 0)->get());
+            [$groups, $aliases] = $this->indexHoldings(PortfolioHolding::with('company')->where('is_tracking', 0)->get());
             $seen = [];
             $now  = now();
 
@@ -470,7 +473,7 @@ class PortfolioController extends Controller
                     $summary['not_mapped']++;
                 } elseif ($row['qty'] < $bucket_qty) {
                     PortfolioRemoval::create([
-                        'symbol' => $key, 'quantity' => $bucket_qty - $row['qty'],
+                        'com_id' => $groups[$key][0]->com_id, 'quantity' => $bucket_qty - $row['qty'],
                         'uploaded_qty' => $row['qty'], 'bucket_qty' => $bucket_qty,
                     ]);
                     $summary['removals']++;
@@ -485,7 +488,7 @@ class PortfolioController extends Controller
                 $bucket_qty = (int) collect($list)->sum('quantity');
                 if ($bucket_qty > 0) {
                     PortfolioRemoval::create([
-                        'symbol' => $key, 'quantity' => $bucket_qty, 'uploaded_qty' => 0, 'bucket_qty' => $bucket_qty,
+                        'com_id' => $list[0]->com_id, 'quantity' => $bucket_qty, 'uploaded_qty' => 0, 'bucket_qty' => $bucket_qty,
                     ]);
                     $summary['removals']++;
                 }
@@ -527,11 +530,11 @@ class PortfolioController extends Controller
                 return ['success' => false, 'message' => 'Select a bucket'];
             }
 
-            [$groups, $aliases] = $this->indexHoldings(PortfolioHolding::where('is_tracking', 0)->lockForUpdate()->get());
+            [$groups, $aliases] = $this->indexHoldings(PortfolioHolding::with('company')->where('is_tracking', 0)->lockForUpdate()->get());
 
             // the symbol may already sit in this bucket under the Zerodha name or under our own name
             $holding = collect($this->resolveGroup($groups, $aliases, $row->symbol))->firstWhere('bucket_id', (int) $request->bucket_id)
-                ?: PortfolioHolding::where('bucket_id', $request->bucket_id)->where('symbol', $row->symbol)->first();
+                ?: PortfolioHolding::where('bucket_id', $request->bucket_id)->where('com_id', Company::lookup($row->symbol)->id ?? 0)->first();
 
             if ($holding && $holding->is_tracking) {
                 return ['success' => false, 'message' => "{$row->symbol} is a tracking-only stock in that bucket — pick another bucket or untrack it first"];
@@ -543,8 +546,8 @@ class PortfolioController extends Controller
                 $holding->save();
             } else {
                 PortfolioHolding::create([
-                    'bucket_id' => $request->bucket_id, 'symbol' => $row->symbol, 'zerodha_symbol' => $row->symbol,
-                    'exchange' => 'NSE', 'quantity' => $qty, 'avg_price' => $row->avg_price,
+                    'bucket_id' => $request->bucket_id, 'com_id' => Company::idFor($row->symbol, 'NSE'),
+                    'quantity' => $qty, 'avg_price' => $row->avg_price,
                 ]);
             }
 
@@ -578,7 +581,7 @@ class PortfolioController extends Controller
 
     private function instrument($holding): string
     {
-        return $holding->exchange . ':' . $holding->zerodha_symbol;
+        return $holding->company->exchange . ':' . $holding->company->zerodha_symbol;
     }
 
     /**
@@ -593,9 +596,9 @@ class PortfolioController extends Controller
         $aliases = [];
 
         foreach ($holdings as $h) {
-            $key = strtoupper($h->zerodha_symbol ?: $h->symbol);
+            $key = strtoupper($h->company->zerodha_symbol ?: $h->company->symbol);
             $groups[$key][] = $h;
-            $aliases[strtoupper($h->symbol)] ??= $key;
+            $aliases[strtoupper($h->company->symbol)] ??= $key;
         }
 
         return [$groups, $aliases];

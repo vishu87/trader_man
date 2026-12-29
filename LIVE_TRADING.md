@@ -151,7 +151,7 @@ POST  https://<your-site>/api/chartink/<secret>                ← the older for
    (≤ 50 characters, no spaces). A stock that is not a valid symbol (ChartInk's test data `SYMBOL 1, SYMBOL 2`) or a call with no
    `alert_name` is still saved — as **skipped**, with the reason — so it shows in the Signals tab. The alert is identified by
    `alert_name` (`RISH5-1`); `scan_name` ("Copy - Copy - Rish5-1") is stored only for reference and never decides what trades.
-   * **Idempotent:** a unique key on *alert name + symbol + fired-at time* means a repeated delivery of the same alert creates
+   * **Idempotent:** a unique key on *alert name + company + fired-at time* means a repeated delivery of the same alert creates
      no second signal.
    * Stored as **skipped** straight away (with the reason) when the alert name is not in the enabled list, or when it is older
      than `max_alert_age_minutes` (default 5) on arrival.
@@ -540,7 +540,7 @@ time; averaging with ₹ > 0 needs max extra buys ≥ 1; green days needed canno
 | Table | One row is | Key columns |
 |---|---|---|
 | `raw_data_chartink` | one webhook call | `alert_name`, `raw_data` (JSON as received), `ip`, `received_at` |
-| `live_signals` | one stock in one alert | `alert_name`, `scan_name`, `ignored` (0/1: a repeat or a held stock, kept out of the main list), `repeat_of`, `exchange` (NSE/BSE), `symbol`, `trigger_price`, `sector`, `market_cap`, `alert_rsi`, `alert_close`, `triggered_at`, `received_at`, `status` (new/working/watching/enter/done/skipped/ignored/expired/failed), `verdict` (enter/watch/skip/nodata: the latest), `score`, `checked_candle`, `checked_at`, `checks`, `action` (entry/average), `reason`, `position_id`. Unique: alert + symbol + triggered_at |
+| `live_signals` | one stock in one alert | `alert_name`, `scan_name`, `ignored` (0/1: a repeat or a held stock, kept out of the main list), `repeat_of`, `com_id` (the stock in the central `companies` table — exchange, symbol and Zerodha symbol live there; empty only for a name that is not a valid symbol), `trigger_price`, `sector`, `market_cap`, `alert_rsi`, `alert_close`, `triggered_at`, `received_at`, `status` (new/working/watching/enter/done/skipped/ignored/expired/failed), `verdict` (enter/watch/skip/nodata: the latest), `score`, `checked_candle`, `checked_at`, `checks`, `action` (entry/average), `reason`, `position_id`. Unique: alert + com_id + triggered_at |
 | `live_signal_checks` | one look at a signal | `signal_id`, `checked_at`, `candle_at`, `kind` (candle / recheck), `verdict`, `score`, `price` (candle close), `ltp`, `fails` (codes), `note`, `details` (JSON: RSI, VWAP distance, day move …) |
 | `live_positions` | one trade in one stock | `mode`, `status` (pending/open/closed/cancelled/failed), `qty`, `avg_price`, `invested`, `adds`, `sold_qty`, `exit_value`, `exit_price`, `exit_reason` (manual/stop/target/time_exit), `exit_requested_at` (the Exit button), `pnl`, `hold_until`, `last_price`, `opened_at`, `closed_at` |
 | `live_orders` | one order | `position_id`, `signal_id`, `side`, `kind` (entry/average/manual/stop/target/time_exit), `qty`, `order_type`, `price`, `status` (sending/open/complete/rejected/cancelled/unknown), `filled_qty`, `filled_price`, `broker_order_id`, `mode`, `message` |

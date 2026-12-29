@@ -3,9 +3,12 @@
 namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
+use App\Models\Concerns\HasCompany;
 
 class SymbolFib extends Model
 {
+    use HasCompany;
+
     protected $table = 'symbol_fibs';
     protected $guarded = [];
     public $timestamps = false;

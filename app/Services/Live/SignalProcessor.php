@@ -4,6 +4,7 @@ namespace App\Services\Live;
 
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use App\Models\Company;
 use App\Models\LiveOrder;
 use App\Models\LivePosition;
 use App\Models\LiveSignal;
@@ -107,11 +108,11 @@ class SignalProcessor
     private function ignore(LiveSignal $s): bool
     {
         $why = null; $of = null;
-        $pos = LivePosition::whereIn('status', ['pending', 'open'])->where('symbol', $s->symbol)->first();
+        $pos = LivePosition::whereIn('status', ['pending', 'open'])->where('com_id', $s->com_id)->first();
         if ($pos) {
             $why = ($pos->status === 'pending' ? 'an entry order for this stock is already placed' : 'already in the trade') . ' (position #' . $pos->id . ') — extra buys follow the price, not new alerts';
         } else {
-            $other = LiveSignal::where('symbol', $s->symbol)->where('id', '<', $s->id)->whereIn('status', ['new', 'working', 'watching', 'enter'])->orderBy('id')->first();
+            $other = LiveSignal::where('com_id', $s->com_id)->where('id', '<', $s->id)->whereIn('status', ['new', 'working', 'watching', 'enter'])->orderBy('id')->first();
             if ($other) { $why = 'signal #' . $other->id . ' for this stock is already waiting for its entry'; $of = $other->id; }
         }
         if (!$why) return false;
@@ -172,14 +173,14 @@ class SignalProcessor
         if (!in_array($s->alert_name, $cfg['alert_names'], true)) { $this->skip($s, 'alert "' . $s->alert_name . '" is not enabled'); return true; }
 
         // the stock may have been bought meanwhile by another route
-        if ($pos = LivePosition::whereIn('status', ['pending', 'open'])->where('symbol', $s->symbol)->first()) {
+        if ($pos = LivePosition::whereIn('status', ['pending', 'open'])->where('com_id', $s->com_id)->first()) {
             $this->finish($s, 'ignored', 'already in the trade (position #' . $pos->id . ')'); return true;
         }
 
         // where it trades: NSE, else BSE (a stock neither lists cannot be judged or bought)
-        $ex = $this->broker->exchange($s->symbol);
+        $ex = $this->broker->exchange($s->zerodha_symbol);
         if ($ex === null) { $this->wait($s, 'watching', 'not found on NSE or BSE — will keep trying until the buying window ends'); return true; }
-        if ($s->exchange !== $ex) { $s->update(['exchange' => $ex]); $s->exchange = $ex; }
+        if ($s->exchange !== $ex) { $s->update(['com_id' => Company::idFor($s->symbol, $ex)]); $s->load('company'); }   // the stock only lists on the other exchange
 
         // look at it: on a new closed candle, or (a Can enter that was held back) once more just before the buy
         $latest = SignalClassifier::latestClosed($now);
@@ -213,7 +214,7 @@ class SignalProcessor
 
     private function enter(LiveSignal $s, array $cfg, ?float $ltp): void
     {
-        $symbol = $s->symbol;
+        $symbol = $s->zerodha_symbol;   // the broker knows it by its Zerodha symbol
 
         if (!$ltp) { $this->wait($s, 'watching', 'no live price from the broker — will keep trying'); return; }
         if ($cfg['exclude_etf'] && self::looksLikeEtf($symbol, $this->broker->instrumentName($symbol))) { $this->skip($s, 'ETF / fund'); return; }
@@ -234,7 +235,7 @@ class SignalProcessor
         $qty = (int) floor($amount / $price);
         if ($qty < 1) { $this->skip($s, 'price ₹' . $price . ' is above the ₹' . number_format($amount) . ' first buy'); return; }
 
-        $pos = LivePosition::create(['exchange' => $s->exchange ?: 'NSE', 'symbol' => $symbol, 'mode' => $this->broker->mode(), 'status' => 'pending', 'signal_id' => $s->id,
+        $pos = LivePosition::create(['com_id' => $s->com_id, 'mode' => $this->broker->mode(), 'status' => 'pending', 'signal_id' => $s->id,
                                      'created_at' => Clock::now()->toDateTimeString(), 'updated_at' => Clock::now()->toDateTimeString()]);
 
         $order = $this->send($s, $pos, 'buy', 'entry', $qty, $type, $price);
@@ -264,10 +265,10 @@ class SignalProcessor
             ->filter(fn ($p) => !LiveOrder::where('position_id', $p->id)->whereIn('status', ['sending', 'open'])->exists());
         if ($positions->isEmpty()) return $placed;
 
-        $prices = $this->broker->ltp($positions->pluck('symbol')->unique()->values()->all());
+        $prices = $this->broker->ltp($positions->map(fn ($p) => $p->zerodha_symbol)->unique()->values()->all());
 
         foreach ($positions as $pos) {
-            $ltp = $prices[$pos->symbol] ?? null;
+            $ltp = $prices[$pos->zerodha_symbol] ?? null;
             if (!$ltp) continue;
 
             $buy = LiveOrder::where('position_id', $pos->id)->where('side', 'buy')->where('filled_qty', '>', 0)->orderByDesc('id')->first();
@@ -276,7 +277,7 @@ class SignalProcessor
 
             $candles = null;
             if ((int) $pos->adds === 0) {
-                $candles = $this->broker->recentCandles($pos->symbol, 80);
+                $candles = $this->broker->recentCandles($pos->zerodha_symbol, 80);
                 if (count($candles) < 20) continue;
                 $level = array_sum(array_column(array_slice($candles, -20), 4)) / 20;
                 if ($level >= $lastBuy) continue;
@@ -288,7 +289,7 @@ class SignalProcessor
             if ($ltp > $level) continue;
 
             // only below the day's VWAP (today's completed 5-minute candles)
-            $candles ??= $this->broker->recentCandles($pos->symbol, 80);
+            $candles ??= $this->broker->recentCandles($pos->zerodha_symbol, 80);
             $vwap = self::vwap($candles, $now->toDateString());
             if ($vwap === null || $ltp >= $vwap) continue;
             if ($this->limitReason($cfg, (float) $cfg['add_amount'], false)) continue;
@@ -345,10 +346,10 @@ class SignalProcessor
     /** Write the order down, send it, record the answer. */
     public function send(LiveSignal|null $s, LivePosition $pos, string $side, string $kind, int $qty, string $type, float $price): LiveOrder
     {
-        $o = LiveOrder::create(['position_id' => $pos->id, 'signal_id' => $s?->id, 'side' => $side, 'kind' => $kind, 'symbol' => $pos->symbol, 'qty' => $qty,
+        $o = LiveOrder::create(['position_id' => $pos->id, 'signal_id' => $s?->id, 'side' => $side, 'kind' => $kind, 'com_id' => $pos->com_id, 'qty' => $qty,
             'order_type' => $type, 'price' => $price, 'status' => 'sending', 'mode' => $this->broker->mode(), 'placed_at' => Clock::now()->toDateTimeString()]);
 
-        $r = $this->broker->place($side, $pos->symbol, $qty, $type, $type === 'limit' ? $price : null);
+        $r = $this->broker->place($side, $pos->zerodha_symbol, $qty, $type, $type === 'limit' ? $price : null);
         $o->update($r['ok']
             ? ['status' => 'open', 'broker_order_id' => $r['id'], 'message' => $r['message'], 'updated_at' => Clock::now()->toDateTimeString()]
             : ['status' => 'rejected', 'message' => $r['message'], 'updated_at' => Clock::now()->toDateTimeString()]);

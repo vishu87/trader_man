@@ -59,19 +59,19 @@ class ZerodhaTradesController extends Controller
 
         // one line per order: partial fills of the same order are summed
         $orderKey = "COALESCE(order_id, CONCAT('t', trade_id))";
-        $group    = ['exchange', 'trade_date', 'symbol', 'trade_type', DB::raw($orderKey)];
+        $group    = ['z.com_id', 'z.trade_date', 'z.trade_type', DB::raw($orderKey)];
 
-        $total = DB::query()->fromSub($filtered()->select('exchange')->groupBy($group), 'g')->count();
+        $total = DB::query()->fromSub($filtered()->select('z.com_id')->groupBy($group), 'g')->count();
 
         $dir  = $request->input('dir') === 'asc' ? 'asc' : 'desc';
         $sort = $request->input('sort', 'date');
-        $q = $filtered()->selectRaw("exchange, trade_date, symbol, trade_type, {$orderKey} AS order_key, MAX(order_id) AS order_id,
+        $q = $filtered()->selectRaw("z.com_id, MAX(c.exchange) AS exchange, z.trade_date, MAX(c.symbol) AS symbol, z.trade_type, {$orderKey} AS order_key, MAX(order_id) AS order_id,
                 SUM(quantity) AS qty, SUM(quantity * price) AS value, COUNT(*) AS fills, MIN(executed_at) AS first_at, MAX(executed_at) AS last_at,
-                MAX(isin) AS isin, MAX(source) AS source, MAX(product) AS product")->groupBy($group);
+                MAX(c.isin) AS isin, MAX(source) AS source, MAX(product) AS product")->groupBy($group);
         match ($sort) {
-            'symbol' => $q->orderBy('symbol', $dir)->orderByDesc('trade_date'),
-            'value'  => $q->orderBy('value', $dir)->orderByDesc('trade_date'),
-            default  => $q->orderBy('trade_date', $dir)->orderBy('last_at', $dir),
+            'symbol' => $q->orderBy('symbol', $dir)->orderByDesc('z.trade_date'),
+            'value'  => $q->orderBy('value', $dir)->orderByDesc('z.trade_date'),
+            default  => $q->orderBy('z.trade_date', $dir)->orderBy('last_at', $dir),
         };
         $page   = max(1, (int) $request->input('page', 1));
         $orders = $q->orderBy('order_key')->offset(($page - 1) * self::PER_PAGE)->limit(self::PER_PAGE)->get();
@@ -79,7 +79,7 @@ class ZerodhaTradesController extends Controller
         // the individual fills of just these orders
         $fills = [];
         if ($orders->isNotEmpty()) {
-            $rows = ZerodhaTrade::whereIn('trade_date', $orders->pluck('trade_date')->unique())->whereIn('symbol', $orders->pluck('symbol')->unique())->orderBy('executed_at')->orderBy('id')->get();
+            $rows = ZerodhaTrade::whereIn('trade_date', $orders->pluck('trade_date')->unique())->whereIn('com_id', $orders->pluck('com_id')->unique())->orderBy('executed_at')->orderBy('id')->get();
             foreach ($rows as $f) {
                 $key = $f->exchange . '|' . substr((string) $f->trade_date, 0, 10) . '|' . $f->symbol . '|' . $f->trade_type . '|' . ($f->order_id ?: 't' . $f->trade_id);
                 $fills[$key][] = ['id' => $f->id, 'trade_id' => $f->trade_id, 'qty' => (int) $f->quantity, 'price' => (float) $f->price, 'at' => $f->executed_at ? substr((string) $f->executed_at, 11, 8) : null];
@@ -119,18 +119,18 @@ class ZerodhaTradesController extends Controller
 
     private static function filtered(Request $request)
     {
-        $q = DB::table('zerodha_trades');
-        if ($s = trim((string) $request->input('search'))) $q->where('symbol', 'like', '%' . str_replace(['%', '_'], ['\\%', '\\_'], $s) . '%');
-        if ($request->filled('side')) $q->where('trade_type', $request->side);
-        if ($request->filled('from')) $q->where('trade_date', '>=', $request->from);
-        if ($request->filled('to'))   $q->where('trade_date', '<=', $request->to);
+        $q = DB::table('zerodha_trades as z')->join('companies as c', 'c.id', '=', 'z.com_id');
+        if ($s = trim((string) $request->input('search'))) $q->where('c.symbol', 'like', '%' . str_replace(['%', '_'], ['\\%', '\\_'], $s) . '%');
+        if ($request->filled('side')) $q->where('z.trade_type', $request->side);
+        if ($request->filled('from')) $q->where('z.trade_date', '>=', $request->from);
+        if ($request->filled('to'))   $q->where('z.trade_date', '<=', $request->to);
         return $q;
     }
 
     private static function summary($query): array
     {
-        $r = $query->selectRaw("COUNT(*) AS fills, COUNT(DISTINCT symbol) AS symbols, MIN(trade_date) AS first_date, MAX(trade_date) AS last_date,
-                COUNT(DISTINCT exchange, trade_date, symbol, trade_type, COALESCE(order_id, CONCAT('t', trade_id))) AS orders,
+        $r = $query->selectRaw("COUNT(*) AS fills, COUNT(DISTINCT z.com_id) AS symbols, MIN(z.trade_date) AS first_date, MAX(z.trade_date) AS last_date,
+                COUNT(DISTINCT z.com_id, z.trade_date, z.trade_type, COALESCE(order_id, CONCAT('t', trade_id))) AS orders,
                 COALESCE(SUM(CASE WHEN trade_type = 'buy'  THEN quantity * price END), 0) AS buy_value,
                 COALESCE(SUM(CASE WHEN trade_type = 'sell' THEN quantity * price END), 0) AS sell_value")->first();
 

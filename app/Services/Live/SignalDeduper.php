@@ -3,6 +3,7 @@
 namespace App\Services\Live;
 
 use Illuminate\Support\Facades\DB;
+use App\Models\Company;
 
 /**
  * Cleans live_signals of repeat signals, from the very first row: ONE signal per stock per day stays — the one triggered first — and every later
@@ -32,9 +33,9 @@ class SignalDeduper
         ));
 
         // every stock-and-day that has more than one signal
-        $groups = DB::select('SELECT symbol, DATE(triggered_at) AS d FROM live_signals GROUP BY symbol, DATE(triggered_at) HAVING COUNT(*) > 1');
+        $groups = DB::select('SELECT com_id, DATE(triggered_at) AS d FROM live_signals WHERE com_id IS NOT NULL GROUP BY com_id, DATE(triggered_at) HAVING COUNT(*) > 1');
         foreach ($groups as $g) {
-            $rows = DB::table('live_signals')->where('symbol', $g->symbol)->where('triggered_at', '>=', $g->d . ' 00:00:00')->where('triggered_at', '<=', $g->d . ' 23:59:59')
+            $rows = DB::table('live_signals')->where('com_id', $g->com_id)->where('triggered_at', '>=', $g->d . ' 00:00:00')->where('triggered_at', '<=', $g->d . ' 23:59:59')
                 ->orderBy('triggered_at')->orderBy('id')->get();
 
             // the enabled alerts compete with each other; every other alert only with itself
@@ -52,13 +53,13 @@ class SignalDeduper
 
                     $out['by_alert'][$r->alert_name] = ($out['by_alert'][$r->alert_name] ?? 0) + 1;
                     $out['by_day'][$g->d] = ($out['by_day'][$g->d] ?? 0) + 1;
-                    if (count($out['sample']) < 12) $out['sample'][] = ['symbol' => $r->symbol, 'day' => $g->d, 'alert' => $r->alert_name, 'at' => substr($r->triggered_at, 11, 5), 'first_alert' => $first->alert_name, 'first_at' => substr($first->triggered_at, 11, 5)];
+                    if (count($out['sample']) < 12) $out['sample'][] = ['symbol' => Company::key($r->com_id), 'day' => $g->d, 'alert' => $r->alert_name, 'at' => substr($r->triggered_at, 11, 5), 'first_alert' => $first->alert_name, 'first_at' => substr($first->triggered_at, 11, 5)];
                     if (!$apply) { $out['moved']++; continue; }
 
                     DB::transaction(function () use ($r, $first, $delete) {
                         if (!$delete) {
                             DB::table('live_signal_duplicates')->insertOrIgnore([
-                                'raw_id' => $r->raw_id, 'alert_name' => $r->alert_name, 'scan_name' => $r->scan_name, 'exchange' => $r->exchange, 'symbol' => $r->symbol,
+                                'raw_id' => $r->raw_id, 'alert_name' => $r->alert_name, 'scan_name' => $r->scan_name, 'com_id' => $r->com_id,
                                 'trigger_price' => $r->trigger_price, 'sector' => $r->sector, 'market_cap' => $r->market_cap, 'alert_rsi' => $r->alert_rsi, 'alert_close' => $r->alert_close,
                                 'triggered_at' => $r->triggered_at, 'received_at' => $r->received_at, 'repeat_of' => $first->id, 'first_alert' => mb_substr($first->alert_name, 0, 100),
                                 'reason' => mb_substr('repeat of the ' . substr($first->triggered_at, 11, 5) . ' signal (#' . $first->id . ', ' . $first->alert_name . ', ' . ChartinkWebhook::stateOf($first) . ')', 0, 190),

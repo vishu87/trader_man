@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use App\Models\User;
+use App\Models\Company;
 use App\Models\Watchlist;
 use App\Models\WatchlistItem;
 use App\Models\PortfolioBucket;
@@ -37,9 +38,10 @@ class WatchlistController extends Controller
         User::AuthenticateUser($request->header('apiToken'));
 
         $lists = Watchlist::orderBy('sort_order')->orderBy('name')->get(['id', 'name']);
-        $items = WatchlistItem::orderBy('symbol')->get();
+        $items = WatchlistItem::with('company')->get()->sortBy(fn ($i) => $i->company->symbol ?? '')->values();
 
-        $kite = KiteService::getLtps($items->map(fn ($i) => $i->exchange . ':' . $i->symbol)->all(), (bool) $request->refresh);
+        // Kite is asked for the Zerodha symbol of each company
+        $kite = KiteService::getLtps($items->map(fn ($i) => $i->company->exchange . ':' . $i->company->zerodha_symbol)->unique()->values()->all(), (bool) $request->refresh);
 
         $list_names = $lists->pluck('name', 'id');
         $missing = 0;
@@ -49,7 +51,7 @@ class WatchlistController extends Controller
         $bucket_names = PortfolioBucket::pluck('name', 'id');
         $owned = [];
         foreach (PortfolioHolding::where('is_tracking', 0)->where('quantity', '>', 0)->get() as $h) {
-            $k = $h->exchange . ':' . $h->zerodha_symbol;
+            $k = Company::key($h->com_id);
             $owned[$k]['quantity'] = ($owned[$k]['quantity'] ?? 0) + (int) $h->quantity;
             $owned[$k]['buckets'][] = ($bucket_names[$h->bucket_id] ?? '—') . ' (' . (int) $h->quantity . ')';
         }
@@ -57,25 +59,27 @@ class WatchlistController extends Controller
         // the comment belongs to the symbol (kept on all its watchlist rows): the most recently saved one wins
         $comments = [];
         foreach ($items->sortBy('updated_at') as $i) {
-            if ($i->comment !== null && $i->comment !== '') $comments[$i->exchange . ':' . $i->symbol] = $i->comment;
+            if ($i->comment !== null && $i->comment !== '') $comments[Company::key($i->com_id)] = $i->comment;
         }
 
         // symbols with an ACTIVE trade in the Trades section (archived ones do not count), keyed 'NSE:INFY'
         $in_trade = [];
-        foreach (Trade::where('status', 'active')->get(['exchange', 'symbol']) as $t) $in_trade[$t->exchange . ':' . $t->symbol] = true;
+        foreach (Trade::where('status', 'active')->get(['com_id']) as $t) $in_trade[Company::key($t->com_id)] = true;
 
         $rows = $items->map(function ($i) use ($kite, $list_names, $owned, $viewed, $comments, $in_trade, &$missing) {
-            $key   = $i->exchange . ':' . $i->symbol;
-            $ltp   = $kite['ltps'][$key] ?? KiteService::NO_LTP;
+            $co    = $i->company;
+            $key   = $co->exchange . ':' . $co->symbol;
+            $kkey  = $co->exchange . ':' . $co->zerodha_symbol;      // how Kite knows it
+            $ltp   = $kite['ltps'][$kkey] ?? KiteService::NO_LTP;
             $has   = $ltp > 0;
             $buy   = $i->buy_price !== null ? (float) $i->buy_price : null;
             $sl    = $i->stop_loss !== null ? (float) $i->stop_loss : null;
 
-            // Remember Kite's instrument token (the candle sync + chart links need it); raw update leaves updated_at alone
-            $token = $kite['tokens'][$key] ?? null;
-            if ($token && (int) $i->instrument_token !== $token) {
-                DB::table('watchlist_items')->where('id', $i->id)->update(['instrument_token' => $token]);
-                $i->instrument_token = $token;
+            // Remember Kite's instrument token on the company (the candle sync + chart links need it); raw update leaves updated_at alone
+            $token = $kite['tokens'][$kkey] ?? null;
+            if ($token && (int) $co->instrument_token !== $token) {
+                DB::table('companies')->where('id', $co->id)->update(['instrument_token' => $token]);
+                $co->instrument_token = $token;
             }
 
             if (!$has) $missing++;
@@ -84,11 +88,12 @@ class WatchlistController extends Controller
                 'id'               => $i->id,
                 'watchlist_id'     => $i->watchlist_id,
                 'watchlist_name'   => $list_names[$i->watchlist_id] ?? '—',
-                'symbol'           => $i->symbol,
-                'name'             => $i->name,                                     // set by the IPO job
-                'listing_date'     => $i->listing_date?->toDateString(),            // Y-m-d, or null
-                'exchange'         => $i->exchange,
-                'instrument_token' => $i->instrument_token ? (int) $i->instrument_token : null,
+                'com_id'           => $co->id,
+                'symbol'           => $co->symbol,
+                'name'             => $co->name,                                    // set by the IPO job
+                'listing_date'     => $co->listing_date?->toDateString(),           // Y-m-d, or null
+                'exchange'         => $co->exchange,
+                'instrument_token' => $co->instrument_token ? (int) $co->instrument_token : null,
                 'ltp'              => $has ? $ltp : KiteService::NO_LTP,
                 'buy_price'        => $buy,
                 'stop_loss'        => $sl,
@@ -100,8 +105,8 @@ class WatchlistController extends Controller
                 'last_viewed'      => $viewed[$key] ?? null,
                 'in_trade'         => isset($in_trade[$key]),                           // has an active trade in the Trades section
                 // yellow volume candle (up candle, volume > 3x its 21-period average) on the weekly / monthly chart: 2 = the current candle, 1 = the last one, 0 = neither
-                'yellow_weekly'    => (int) $i->yellow_weekly,
-                'yellow_monthly'   => (int) $i->yellow_monthly,
+                'yellow_weekly'    => (int) $co->yellow_weekly,
+                'yellow_monthly'   => (int) $co->yellow_monthly,
                 // null, or ['quantity' => total held, 'buckets' => ['Core (250)', ...]]
                 'in_portfolio'     => $owned[$key] ?? null,
             ];
@@ -170,17 +175,12 @@ class WatchlistController extends Controller
 
         $validator = Validator::make(array_merge($request->all(), ['symbol' => $symbol]), [
             'watchlist_id' => 'required|integer|exists:watchlists,id',
-            'symbol'       => ['required', 'string', 'max:50', 'regex:' . $this->symbolPattern(),
-                               Rule::unique('watchlist_items', 'symbol')
-                                   ->where('watchlist_id', $request->watchlist_id)
-                                   ->where('exchange', $request->exchange ?: 'NSE')
-                                   ->ignore($request->id)],
+            'symbol'       => ['required', 'string', 'max:50', 'regex:' . $this->symbolPattern()],
             'exchange'     => 'nullable|in:NSE,BSE',
             'buy_price'    => 'nullable|numeric|min:0',
             'stop_loss'    => 'nullable|numeric|min:0',
             'follow'       => 'nullable|in:0,1',
         ], [
-            'symbol.unique' => 'This symbol is already in that watchlist',
             'symbol.regex'  => 'Symbol can only contain letters, numbers and & - . _ (and spaces)',
         ]);
         if (!$validator->passes()) {
@@ -199,16 +199,16 @@ class WatchlistController extends Controller
             return Response::json(['success' => false, 'message' => 'Symbol not found'], 200);
         }
 
-        $exchange = $request->exchange ?: 'NSE';
+        // the company is the central record: an unknown symbol is added as a new company (its token is captured with the next LTP fetch)
+        $company = Company::resolve($symbol, $request->exchange ?: 'NSE');
 
-        // a different instrument now → forget the old token; it is re-captured with the next LTP fetch
-        if ($item->exists && ($item->symbol !== $symbol || $item->exchange !== $exchange)) {
-            $item->instrument_token = null;
+        $duplicate = WatchlistItem::where('watchlist_id', $request->watchlist_id)->where('com_id', $company->id)->when($request->id, fn ($q) => $q->where('id', '!=', $request->id))->exists();
+        if ($duplicate) {
+            return Response::json(['success' => false, 'message' => 'This symbol is already in that watchlist'], 200);
         }
 
         $item->watchlist_id = $request->watchlist_id;
-        $item->symbol       = $symbol;
-        $item->exchange     = $exchange;
+        $item->com_id       = $company->id;
         $item->buy_price    = $buy;
         $item->stop_loss    = $sl;
         if ($request->has('follow')) {
@@ -243,7 +243,8 @@ class WatchlistController extends Controller
         $comment  = trim(str_replace("\r\n", "\n", (string) $request->comment));
         $comment  = $comment === '' ? null : $comment;
 
-        $count = WatchlistItem::where('exchange', $exchange)->where('symbol', $symbol)->update(['comment' => $comment, 'updated_at' => now()]);
+        $company = Company::lookup($symbol, $exchange);
+        $count = WatchlistItem::where('com_id', $company->id ?? 0)->update(['comment' => $comment, 'updated_at' => now()]);
         if ($count === 0) {
             return Response::json(['success' => false, 'message' => "{$exchange}:{$symbol} is not in any watchlist"], 200);
         }
@@ -402,7 +403,7 @@ class WatchlistController extends Controller
 
         $default_exchange = $request->exchange ?: 'NSE';
         $existing = WatchlistItem::where('watchlist_id', $request->watchlist_id)->get()
-            ->mapWithKeys(fn ($i) => [$i->exchange . ':' . $i->symbol => true])->all();
+            ->mapWithKeys(fn ($i) => [Company::key($i->com_id) => true])->all();
 
         $added   = 0;
         $skipped = [];   // [['line' => ..., 'reason' => ...]]
@@ -442,8 +443,9 @@ class WatchlistController extends Controller
                     continue;
                 }
 
+                // an unknown symbol becomes a new company
                 WatchlistItem::create([
-                    'watchlist_id' => $request->watchlist_id, 'symbol' => $symbol, 'exchange' => $exchange,
+                    'watchlist_id' => $request->watchlist_id, 'com_id' => Company::idFor($symbol, $exchange),
                     'buy_price' => $buy, 'stop_loss' => $sl, 'follow' => $request->follow ? 1 : 0,
                 ]);
                 $existing[$key] = true;

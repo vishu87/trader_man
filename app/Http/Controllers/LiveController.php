@@ -7,6 +7,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Response;
 use Inertia\Inertia;
 use App\Models\AppSetting;
+use App\Models\Company;
 use App\Models\LiveOrder;
 use App\Models\LivePosition;
 use App\Models\LiveSignal;
@@ -108,7 +109,7 @@ class LiveController extends Controller
         $q = self::duplicatesQuery($request);
         $total = (clone $q)->count();
         $rows = $q->orderByDesc('id')->limit(500)->get()->map(fn ($d) => [
-            'id' => $d->id, 'alert_name' => $d->alert_name, 'scan_name' => $d->scan_name, 'first_alert' => $d->first_alert, 'repeat_of' => $d->repeat_of, 'symbol' => $d->symbol, 'exchange' => $d->exchange,
+            'id' => $d->id, 'alert_name' => $d->alert_name, 'scan_name' => $d->scan_name, 'first_alert' => $d->first_alert, 'repeat_of' => $d->repeat_of, 'symbol' => Company::byId()[$d->com_id]->symbol ?? null, 'exchange' => Company::byId()[$d->com_id]->exchange ?? null,
             'trigger_price' => $d->trigger_price !== null ? (float) $d->trigger_price : null, 'sector' => $d->sector, 'market_cap' => $d->market_cap,
             'alert_rsi' => $d->alert_rsi !== null ? (float) $d->alert_rsi : null, 'triggered_at' => $d->triggered_at, 'received_at' => $d->received_at, 'reason' => $d->reason,
         ])->values();
@@ -246,16 +247,18 @@ class LiveController extends Controller
         $candles = $c['candles']; $prevClose = $c['prev_close']; $source = $c['source'];
 
         $cfg = LiveConfig::get();
-        $alerts = LiveSignal::where('symbol', $symbol)->whereDate('triggered_at', $date)->orderBy('triggered_at')->get()->map(fn ($s) => [
+        $company = Company::lookup($symbol, 'NSE') ?? Company::lookup($symbol, 'BSE');
+        $cid = $company->id ?? 0;
+        $alerts = LiveSignal::where('com_id', $cid)->whereDate('triggered_at', $date)->orderBy('triggered_at')->get()->map(fn ($s) => [
             't' => substr($s->triggered_at, 11, 5), 'price' => $s->trigger_price !== null ? (float) $s->trigger_price : null, 'status' => $s->status, 'reason' => $s->reason, 'alert' => $s->alert_name,
         ])->values();
-        $fills = LiveOrder::where('symbol', $symbol)->where('filled_qty', '>', 0)->whereDate('placed_at', $date)->orderBy('placed_at')->get()->map(fn ($o) => [
+        $fills = LiveOrder::where('com_id', $cid)->where('filled_qty', '>', 0)->whereDate('placed_at', $date)->orderBy('placed_at')->get()->map(fn ($o) => [
             't' => substr($o->placed_at, 11, 5), 'price' => (float) $o->filled_price, 'qty' => (int) $o->filled_qty, 'side' => $o->side, 'kind' => $o->kind, 'mode' => $o->mode,
         ])->values();
 
         // the position(s) held on this day: average, stop and target
         $lines = [];
-        foreach (LivePosition::where('symbol', $symbol)->whereNotNull('opened_at')->whereDate('opened_at', '<=', $date)->orderBy('id')->get() as $p) {
+        foreach (LivePosition::where('com_id', $cid)->whereNotNull('opened_at')->whereDate('opened_at', '<=', $date)->orderBy('id')->get() as $p) {
             if ($p->closed_at && substr($p->closed_at, 0, 10) < $date) continue;
             $avg = (float) $p->avg_price;
             if ($avg <= 0) continue;

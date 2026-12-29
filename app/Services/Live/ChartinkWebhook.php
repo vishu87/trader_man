@@ -3,6 +3,7 @@
 namespace App\Services\Live;
 
 use Illuminate\Support\Facades\DB;
+use App\Models\Company;
 
 /**
  * Takes one ChartInk alert call: keeps it exactly as received (raw_data_chartink) and turns each stock in it into a live signal.
@@ -73,12 +74,15 @@ class ChartinkWebhook
             elseif (!$enabled) { $status = 'skipped'; $reason = 'alert "' . $alert . '" is not enabled in Live Config — recorded only'; }
             elseif ($ageMin > $cfg['max_alert_age_minutes']) { $status = 'skipped'; $reason = "stale alert ({$ageMin} min old when it arrived)"; }
 
+            // the company behind the symbol (a stock we have not seen yet is added as a new company); a name that is not a symbol has none
+            $comId = ($valid && $alert !== '') ? Company::idFor($symbol, 'NSE') : null;
+
             // by the symbol in the column; else by position — but never a column that names a different stock
             $byPos = is_array($cols[$i] ?? null) ? $cols[$i] : [];
             if (isset($byPos['symbol']) && is_string($byPos['symbol']) && strtoupper(trim($byPos['symbol'])) !== $symbol) $byPos = [];
             $col = $bySymbol[$symbol] ?? $byPos;
             // a duplicate of a signal we already have → its own table, never judged
-            $first = $alert !== '' ? self::firstSignal($alert, $symbol, $at, !$enabled || !$valid) : null;
+            $first = ($alert !== '' && $comId) ? self::firstSignal($alert, $comId, $at, !$enabled || !$valid) : null;
             if ($first) {
                 $status = 'ignored';
                 $reason = 'repeat of the ' . substr($first->triggered_at, 11, 5) . ' signal (#' . $first->id . ', ' . $first->alert_name . ', ' . self::stateOf($first) . ')';
@@ -86,7 +90,7 @@ class ChartinkWebhook
             $price = isset($prices[$i]) && is_numeric($prices[$i]) && (float) $prices[$i] > 0 ? round((float) $prices[$i], 2) : null;
             $alertKey = $alert !== '' ? mb_substr($alert, 0, 100) : '(none)';
             $common = [
-                'raw_id' => $rawId, 'alert_name' => $alertKey, 'exchange' => 'NSE', 'symbol' => $symbol, 'trigger_price' => $price,
+                'raw_id' => $rawId, 'alert_name' => $alertKey, 'com_id' => $comId, 'trigger_price' => $price,
                 'scan_name' => $scan, 'sector' => $text($col['sector'] ?? null, 80), 'market_cap' => $text($col['marketcapname'] ?? null, 30),
                 'alert_rsi' => $num($col['rsi'] ?? null), 'alert_close' => $num($col['close'] ?? null),
                 'triggered_at' => $at->toDateTimeString(), 'received_at' => $now->toDateTimeString(), 'reason' => $reason, 'created_at' => $now->toDateTimeString(),
@@ -104,9 +108,10 @@ class ChartinkWebhook
             if (!$n) $out['duplicates']++; elseif ($status === 'new') $out['new']++; elseif ($status === 'ignored') $out['repeats']++;
 
             // what is in the table for it now (for a repeated call: the earlier row, with where it has got to)
-            $row = DB::table($table)->where('alert_name', $alertKey)->where('symbol', $symbol)->where('triggered_at', $at->toDateTimeString())->first();
+            $row = DB::table($table)->where('alert_name', $alertKey)->where('triggered_at', $at->toDateTimeString())
+                ->when($comId, fn ($q) => $q->where('com_id', $comId), fn ($q) => $q->whereNull('com_id')->where('reason', $reason))->orderByDesc('id')->first();
             $out['entries'][] = [
-                'position' => $i + 1, 'received_as' => $given, 'id' => $row->id ?? null, 'stored_in' => $table, 'symbol' => $symbol, 'exchange' => $row->exchange ?? 'NSE',
+                'position' => $i + 1, 'received_as' => $given, 'id' => $row->id ?? null, 'stored_in' => $table, 'symbol' => $symbol, 'exchange' => 'NSE',
                 'alert_name' => $row->alert_name ?? $alert, 'scan_name' => $row->scan_name ?? $scan,
                 'trigger_price' => isset($row->trigger_price) ? (float) $row->trigger_price : $price, 'triggered_at' => $row->triggered_at ?? $at->toDateTimeString(),
                 'sector' => $row->sector ?? null, 'market_cap' => $row->market_cap ?? null,
@@ -131,9 +136,9 @@ class ChartinkWebhook
      * Two alerts firing the same stock in the same minute: the one stored first is the signal (the same alert's own row at that time never counts).
      * Any later signal then goes to live_signal_duplicates. SignalDeduper applies the same rule to what is already stored.
      */
-    private static function firstSignal(string $alert, string $symbol, \Illuminate\Support\Carbon $at, bool $recordOnly): ?object
+    private static function firstSignal(string $alert, int $comId, \Illuminate\Support\Carbon $at, bool $recordOnly): ?object
     {
-        $q = DB::table('live_signals')->where('symbol', $symbol)->where('ignored', 0)
+        $q = DB::table('live_signals')->where('com_id', $comId)->where('ignored', 0)
             ->where('triggered_at', '>=', $at->copy()->startOfDay()->toDateTimeString())->where('triggered_at', '<=', $at->toDateTimeString())
             ->orderBy('triggered_at')->orderBy('id');
         $q->whereNot(fn ($x) => $x->where('alert_name', mb_substr($alert, 0, 100))->where('triggered_at', $at->toDateTimeString()));

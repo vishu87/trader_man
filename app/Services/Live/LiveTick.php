@@ -91,13 +91,13 @@ class LiveTick
         $positions = LivePosition::where('status', 'open')->where('qty', '>', 0)->orderBy('id')->get();
         if ($positions->isEmpty()) return $placed;
 
-        $prices = $this->broker->ltp($positions->pluck('symbol')->unique()->values()->all());
+        $prices = $this->broker->ltp($positions->map(fn ($p) => $p->zerodha_symbol)->unique()->values()->all());
 
         foreach ($positions as $pos) {
             // opened in the other mode (dry run vs live): never sold through the wrong broker
             if ($pos->mode !== $this->broker->mode()) { $attention[] = $pos->symbol . ': opened in ' . str_replace('_', ' ', $pos->mode) . ' mode, so it is not sold while the mode is ' . str_replace('_', ' ', $this->broker->mode()); continue; }
 
-            $ltp = $prices[$pos->symbol] ?? null;
+            $ltp = $prices[$pos->zerodha_symbol] ?? null;
             if (!$ltp) continue;
             $pos->update(['last_price' => $ltp, 'last_checked_at' => $now->toDateTimeString()]);
 
@@ -165,7 +165,7 @@ class LiveTick
             return ['ok' => true, 'message' => 'Exit requested — the sell goes out as soon as the waiting buy order is cancelled'];
         }
 
-        try { $ltp = $this->broker->ltp([$pos->symbol])[$pos->symbol] ?? null; } catch (\Throwable $e) { $ltp = null; }   // the broker is not reachable: the exit stays requested
+        try { $ltp = $this->broker->ltp([$pos->zerodha_symbol])[$pos->zerodha_symbol] ?? null; } catch (\Throwable $e) { $ltp = null; }   // the broker is not reachable: the exit stays requested
         if (!$ltp) return ['ok' => true, 'message' => 'Exit requested, but there is no live price right now — the next minute’s check sells it'];
 
         $order = $this->placeExit($pos, 'manual', $cfg, $ltp);

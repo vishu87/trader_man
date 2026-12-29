@@ -2,9 +2,9 @@
 Store daily + weekly candles (with indicators) for every stock we care about.
 
 Candles  : daily, weekly and monthly (weekly / monthly are built from the daily candles)
-Symbols  : portfolio holdings (zerodha_symbol) + watchlist items + symbols in a live paper trade or an active trade, de-duplicated
+Symbols  : companies (central `companies` table, zerodha_symbol + instrument_token) used by portfolio holdings, watchlist items, a live paper trade or an active trade
 Source   : Kite historical data
-Storage  : `stock_candles` in the trader_man database (upsert, safe to re-run any time)
+Storage  : `stock_candles` in the trader_man database, keyed by companies.id = com_id (upsert, safe to re-run any time)
 Token    : read from `app_settings` of the trader_man database (kept fresh by the PHP side: `kite:refresh-token`, hourly)
 
 Usage (from the project root):
@@ -98,26 +98,42 @@ def get_access_token(env):
 
 # ─── Which symbols ───────────────────────────────────────────────────
 
+# (exchange, zerodha_symbol) -> companies.id. Everything stored is keyed by com_id; the Zerodha symbol is only used to talk to Kite and in logs.
+COM_IDS = {}
+# (exchange, zerodha_symbol) -> the company's own symbol, so --symbol INFY finds a company whose Zerodha symbol differs
+OWN_SYMBOLS = {}
+
+
+def com_id(db, exchange, symbol):
+    """companies.id of an exchange + zerodha symbol."""
+    key = (exchange, symbol)
+    if key not in COM_IDS:
+        cur = db.cursor()
+        cur.execute("SELECT id FROM companies WHERE exchange = %s AND zerodha_symbol = %s ORDER BY id LIMIT 1", key)
+        row = cur.fetchone()
+        if not row:
+            raise SymbolSkipped(f"{exchange}:{symbol} is not in the companies table")
+        COM_IDS[key] = row[0]
+    return COM_IDS[key]
+
+
 def get_symbols(db):
-    """{(exchange, symbol): instrument_token or None}"""
+    """{(exchange, zerodha_symbol): instrument_token or None} — the companies used by holdings, watchlists, live paper trades and active trades."""
     cur = db.cursor()
     cur.execute(
         """
-        SELECT exchange, zerodha_symbol, instrument_token FROM portfolio_holdings
-        UNION ALL
-        SELECT exchange, symbol, instrument_token FROM watchlist_items
-        UNION ALL
-        SELECT exchange, symbol, NULL FROM paper_trades WHERE status IN ('pending', 'open')
-        UNION ALL
-        SELECT exchange, symbol, NULL FROM trades WHERE status = 'active'
+        SELECT c.id, c.exchange, c.zerodha_symbol, c.instrument_token, c.symbol FROM companies c
+        WHERE c.id IN (SELECT com_id FROM portfolio_holdings)
+           OR c.id IN (SELECT com_id FROM watchlist_items)
+           OR c.id IN (SELECT com_id FROM paper_trades WHERE status IN ('pending', 'open'))
+           OR c.id IN (SELECT com_id FROM trades WHERE status = 'active')
         """
     )
     symbols = {}
-    for exchange, symbol, token in cur.fetchall():
-        key = (exchange, symbol)
-        # the same symbol can appear in several places; keep a token if any of them has one
-        if key not in symbols or (symbols[key] is None and token):
-            symbols[key] = token
+    for cid, exchange, symbol, token, own in cur.fetchall():
+        COM_IDS[(exchange, symbol)] = cid
+        OWN_SYMBOLS[(exchange, symbol)] = own
+        symbols[(exchange, symbol)] = token
     return symbols
 
 
@@ -144,8 +160,7 @@ def resolve_missing_tokens(kite, db, symbols):
                 if quote and quote.get("instrument_token"):
                     token = int(quote["instrument_token"])
                     symbols[(ex, sym)] = token
-                    cur.execute("UPDATE portfolio_holdings SET instrument_token = %s WHERE exchange = %s AND zerodha_symbol = %s", (token, ex, sym))
-                    cur.execute("UPDATE watchlist_items SET instrument_token = %s WHERE exchange = %s AND symbol = %s", (token, ex, sym))
+                    cur.execute("UPDATE companies SET instrument_token = %s WHERE exchange = %s AND zerodha_symbol = %s", (token, ex, sym))
             except Exception as e:
                 log(f"WARNING: could not save the instrument token of {ex}:{sym}: {e}")
         db.commit()
@@ -204,12 +219,12 @@ def num(value, digits=4):
     return None if pd.isna(value) else round(float(value), digits)
 
 
-def to_rows(df, exchange, symbol, timeframe):
+def to_rows(df, cid, timeframe):
     rows = []
     for r in df.itertuples(index=False):
         vol_ma = None if pd.isna(r.volume_ma21) else int(round(r.volume_ma21))
         rows.append((
-            exchange, symbol, timeframe, r.date.strftime("%Y-%m-%d"),
+            cid, timeframe, r.date.strftime("%Y-%m-%d"),
             num(r.open), num(r.high), num(r.low), num(r.close), int(r.volume),
             num(r.sma10), num(r.sma20), num(r.sma40), num(r.sma50),
             num(r.bb_low), num(r.bb_high), vol_ma,
@@ -219,9 +234,9 @@ def to_rows(df, exchange, symbol, timeframe):
 
 UPSERT_SQL = """
     INSERT INTO stock_candles
-        (exchange, symbol, timeframe, `date`, `open`, high, low, `close`, volume,
+        (com_id, timeframe, `date`, `open`, high, low, `close`, volume,
          sma10, sma20, sma40, sma50, bb_low, bb_high, volume_ma21)
-    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
     ON DUPLICATE KEY UPDATE
         `open` = VALUES(`open`), high = VALUES(high), low = VALUES(low), `close` = VALUES(`close`),
         volume = VALUES(volume), sma10 = VALUES(sma10), sma20 = VALUES(sma20), sma40 = VALUES(sma40),
@@ -241,11 +256,11 @@ def save(db, rows):
 def symbols_missing_monthly(db, symbols):
     """Selected symbols that have daily candles stored but no monthly ones yet."""
     cur = db.cursor()
-    cur.execute("SELECT DISTINCT exchange, symbol FROM stock_candles WHERE timeframe = 'monthly'")
-    have = set(cur.fetchall())
-    cur.execute("SELECT DISTINCT exchange, symbol FROM stock_candles WHERE timeframe = 'daily'")
-    with_daily = set(cur.fetchall())
-    return sorted(k for k in symbols if k in with_daily and k not in have)
+    cur.execute("SELECT DISTINCT com_id FROM stock_candles WHERE timeframe = 'monthly'")
+    have = {r[0] for r in cur.fetchall()}
+    cur.execute("SELECT DISTINCT com_id FROM stock_candles WHERE timeframe = 'daily'")
+    with_daily = {r[0] for r in cur.fetchall()}
+    return sorted(k for k in symbols if COM_IDS.get(k) in with_daily and COM_IDS.get(k) not in have)
 
 
 def build_monthly_from_stored(db, keys):
@@ -257,8 +272,8 @@ def build_monthly_from_stored(db, keys):
         try:
             cur.execute(
                 "SELECT `date`, `open`, high, low, `close`, volume FROM stock_candles "
-                "WHERE exchange = %s AND symbol = %s AND timeframe = 'daily' ORDER BY `date`",
-                (exchange, symbol),
+                "WHERE com_id = %s AND timeframe = 'daily' ORDER BY `date`",
+                (com_id(db, exchange, symbol),),
             )
             rows = cur.fetchall()
             if not rows:
@@ -268,7 +283,7 @@ def build_monthly_from_stored(db, keys):
             daily = daily.astype({"open": float, "high": float, "low": float, "close": float, "volume": float})
 
             monthly = add_indicators(to_monthly(daily))
-            save(db, to_rows(monthly, exchange, symbol, "monthly"))
+            save(db, to_rows(monthly, com_id(db, exchange, symbol), "monthly"))
             built += 1
         except Exception as e:
             log(f"WARNING: monthly candles for {exchange}:{symbol} failed — {type(e).__name__}: {e}")
@@ -280,9 +295,9 @@ def build_monthly_from_stored(db, keys):
 # ─── What has already been synced ────────────────────────────────────
 
 def load_sync_state(db):
-    """{(exchange, symbol): datetime of the last SUCCESSFUL sync}"""
+    """{(exchange, zerodha_symbol): datetime of the last SUCCESSFUL sync}"""
     cur = db.cursor()
-    cur.execute("SELECT exchange, symbol, synced_at FROM stock_candle_sync WHERE synced_at IS NOT NULL")
+    cur.execute("SELECT c.exchange, c.zerodha_symbol, s.synced_at FROM stock_candle_sync s JOIN companies c ON c.id = s.com_id WHERE s.synced_at IS NOT NULL")
     return {(ex, sym): at for ex, sym, at in cur.fetchall()}
 
 
@@ -302,10 +317,10 @@ def is_fresh(synced_at, now):
 def mark_success(db, exchange, symbol, now):
     cur = db.cursor()
     cur.execute(
-        """INSERT INTO stock_candle_sync (exchange, symbol, synced_at, last_attempt_at, last_error)
-           VALUES (%s, %s, %s, %s, NULL)
+        """INSERT INTO stock_candle_sync (com_id, synced_at, last_attempt_at, last_error)
+           VALUES (%s, %s, %s, NULL)
            ON DUPLICATE KEY UPDATE synced_at = VALUES(synced_at), last_attempt_at = VALUES(last_attempt_at), last_error = NULL""",
-        (exchange, symbol, now, now),
+        (com_id(db, exchange, symbol), now, now),
     )
     db.commit()
 
@@ -315,10 +330,10 @@ def mark_failure(db, exchange, symbol, now, reason):
     (it simply is not 'fresh' any more, and the symbol is retried next run)."""
     cur = db.cursor()
     cur.execute(
-        """INSERT INTO stock_candle_sync (exchange, symbol, last_attempt_at, last_error)
-           VALUES (%s, %s, %s, %s)
+        """INSERT INTO stock_candle_sync (com_id, last_attempt_at, last_error)
+           VALUES (%s, %s, %s)
            ON DUPLICATE KEY UPDATE last_attempt_at = VALUES(last_attempt_at), last_error = VALUES(last_error)""",
-        (exchange, symbol, now, str(reason)[:255]),
+        (com_id(db, exchange, symbol), now, str(reason)[:255]),
     )
     db.commit()
 
@@ -337,20 +352,20 @@ LISTING_WITHIN_DAYS = 365
 
 
 def update_listing_date(db, exchange, symbol, today=None):
-    """Keep the IPO watchlist's listing date right: when the symbol's first stored daily candle is within the last LISTING_WITHIN_DAYS, that
-    candle's date is its listing date (written when empty or different). Only the watchlist named 'IPO'; nothing else is touched.
+    """Keep the company's listing date right: when its first stored daily candle is within the last LISTING_WITHIN_DAYS, that
+    candle's date is its listing date (written to companies.listing_date when empty or different).
     Returns the date it wrote, or None."""
     today = today or datetime.date.today()
     cur = db.cursor()
-    cur.execute("SELECT MIN(`date`) FROM stock_candles WHERE exchange = %s AND symbol = %s AND timeframe = 'daily'", (exchange, symbol))
+    cid = com_id(db, exchange, symbol)
+    cur.execute("SELECT MIN(`date`) FROM stock_candles WHERE com_id = %s AND timeframe = 'daily'", (cid,))
     first = cur.fetchone()[0]
     if first is None or first < today - datetime.timedelta(days=LISTING_WITHIN_DAYS):
         return None
     cur.execute(
-        """UPDATE watchlist_items wi JOIN watchlists w ON w.id = wi.watchlist_id
-              SET wi.listing_date = %s, wi.updated_at = NOW()
-            WHERE w.name = 'IPO' AND wi.exchange = %s AND wi.symbol = %s AND (wi.listing_date IS NULL OR wi.listing_date <> %s)""",
-        (first, exchange, symbol, first),
+        """UPDATE companies SET listing_date = %s, updated_at = NOW()
+            WHERE id = %s AND (listing_date IS NULL OR listing_date <> %s)""",
+        (first, cid, first),
     )
     changed = cur.rowcount
     db.commit()
@@ -377,20 +392,21 @@ def candle_is_yellow(open_, close, volume, ma):
 
 
 def update_yellow_flags(db, exchange, symbol):
-    """Set watchlist_items.yellow_weekly / yellow_monthly for the symbol: 2 = the latest candle is yellow, 1 = the one before it was, 0 = neither.
-    Reads the candles just stored, so it is right for every kind of sync. Every watchlist row of the symbol gets the same flags."""
+    """Set companies.yellow_weekly / yellow_monthly for the symbol: 2 = the latest candle is yellow, 1 = the one before it was, 0 = neither.
+    Reads the candles just stored, so it is right for every kind of sync."""
     values = {}
+    cid = com_id(db, exchange, symbol)
     cur = db.cursor()
     for tf in ("weekly", "monthly"):
         cur.execute(
-            "SELECT `open`, `close`, volume, volume_ma21 FROM stock_candles WHERE exchange = %s AND symbol = %s AND timeframe = %s ORDER BY `date` DESC LIMIT 2",
-            (exchange, symbol, tf),
+            "SELECT `open`, `close`, volume, volume_ma21 FROM stock_candles WHERE com_id = %s AND timeframe = %s ORDER BY `date` DESC LIMIT 2",
+            (cid, tf),
         )
         rows = cur.fetchall()
         flags = [candle_is_yellow(float(o), float(c), float(v), float(m) if m is not None else 0) for o, c, v, m in rows]
         values[tf] = 2 if (len(flags) > 0 and flags[0]) else (1 if (len(flags) > 1 and flags[1]) else 0)
-    cur.execute("UPDATE watchlist_items SET yellow_weekly = %s, yellow_monthly = %s WHERE exchange = %s AND symbol = %s",
-                (values["weekly"], values["monthly"], exchange, symbol))
+    cur.execute("UPDATE companies SET yellow_weekly = %s, yellow_monthly = %s WHERE id = %s",
+                (values["weekly"], values["monthly"], cid))
     db.commit()
     return values
 
@@ -414,8 +430,8 @@ def load_stored_daily(db, exchange, symbol):
     cur = db.cursor()
     cur.execute(
         "SELECT `date`, `open`, high, low, `close`, volume FROM stock_candles "
-        "WHERE exchange = %s AND symbol = %s AND timeframe = 'daily' ORDER BY `date`",
-        (exchange, symbol),
+        "WHERE com_id = %s AND timeframe = 'daily' ORDER BY `date`",
+        (com_id(db, exchange, symbol),),
     )
     rows = cur.fetchall()
     if not rows:
@@ -445,8 +461,8 @@ def build_and_save(db, exchange, symbol, daily_ohlcv, rewrite_from=None):
     def tail(df):
         return df if rewrite_from is None else df[df["date"] >= rewrite_from]
 
-    save(db, to_rows(tail(daily), exchange, symbol, "daily") + to_rows(tail(weekly), exchange, symbol, "weekly")
-         + to_rows(tail(monthly), exchange, symbol, "monthly"))
+    cid = com_id(db, exchange, symbol)
+    save(db, to_rows(tail(daily), cid, "daily") + to_rows(tail(weekly), cid, "weekly") + to_rows(tail(monthly), cid, "monthly"))
     return daily, weekly, monthly
 
 
@@ -564,7 +580,7 @@ def main():
     symbols = get_symbols(db)
     if args.symbol:
         wanted = {s.strip().upper() for s in args.symbol.split(",") if s.strip()}
-        symbols = {k: v for k, v in symbols.items() if k[1].upper() in wanted}
+        symbols = {k: v for k, v in symbols.items() if k[1].upper() in wanted or OWN_SYMBOLS.get(k, "").upper() in wanted}
     if args.exchange:
         symbols = {k: v for k, v in symbols.items() if k[0] == args.exchange.upper()}
 

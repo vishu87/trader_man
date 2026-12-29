@@ -2,31 +2,31 @@
 
 namespace App\Services;
 
+use App\Models\Company;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Candle coverage per symbol (how many daily candles, latest date) in one grouped query.
+ * Candle coverage per company (how many daily candles, latest date) in one grouped query.
  */
 class CandleStats
 {
-    /** @return array<string, array{daily: int, last: ?string}> keyed 'NSE:INFY' */
+    /**
+     * @param array $symbols rows carrying a 'com_id'
+     * @return array<string, array{daily: int, last: ?string}> keyed 'NSE:INFY'
+     */
     public static function forSymbols(array $symbols): array
     {
-        if (!$symbols) return [];
+        $ids = array_values(array_filter(array_unique(array_column($symbols, 'com_id'))));
+        if (!$ids) return [];
 
-        $query = DB::table('stock_candles')
-            ->select('exchange', 'symbol', DB::raw('COUNT(*) as c'), DB::raw('MAX(`date`) as last'))
-            ->where('timeframe', 'daily')
-            ->where(function ($q) use ($symbols) {
-                foreach ($symbols as $s) {
-                    $q->orWhere(fn ($w) => $w->where('exchange', $s['exchange'])->where('symbol', $s['symbol']));
-                }
-            })
-            ->groupBy('exchange', 'symbol')->get();
+        $rows = DB::table('stock_candles')
+            ->select('com_id', DB::raw('COUNT(*) as c'), DB::raw('MAX(`date`) as last'))
+            ->where('timeframe', 'daily')->whereIn('com_id', $ids)
+            ->groupBy('com_id')->get();
 
         $out = [];
-        foreach ($query as $r) {
-            $out[$r->exchange . ':' . $r->symbol] = ['daily' => (int) $r->c, 'last' => $r->last];
+        foreach ($rows as $r) {
+            $out[Company::key($r->com_id)] = ['daily' => (int) $r->c, 'last' => $r->last];
         }
         return $out;
     }

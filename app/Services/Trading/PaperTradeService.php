@@ -12,9 +12,9 @@ use App\Models\TradeSignal;
  */
 class PaperTradeService
 {
-    public static function active(string $exchange, string $symbol): ?PaperTrade
+    public static function active(int $comId): ?PaperTrade
     {
-        return PaperTrade::where('exchange', $exchange)->where('symbol', $symbol)
+        return PaperTrade::where('com_id', $comId)
             ->whereIn('status', ['pending', 'open'])->orderByDesc('id')->first();
     }
 
@@ -30,12 +30,12 @@ class PaperTradeService
         }
 
         // one live paper trade per stock — re-analysing must not stack duplicates and skew the statistics
-        if ($existing = self::active($signal->exchange, $signal->symbol)) {
+        if ($existing = self::active($signal->com_id)) {
             return ['trade' => $existing, 'note' => "A paper trade for this stock is already {$existing->status} (#{$existing->id}), so no second one was opened"];
         }
 
         $trade = PaperTrade::create([
-            'signal_id' => $signal->id, 'exchange' => $signal->exchange, 'symbol' => $signal->symbol,
+            'signal_id' => $signal->id, 'com_id' => $signal->com_id,
             'entry_type' => $risk['entry_type'], 'qty' => $risk['qty'],
             'entry_price' => $risk['entry'], 'stop_loss' => $risk['stop'], 'target_price' => $risk['target'],
             'valid_days' => $risk['valid_days'], 'status' => 'pending',
@@ -47,17 +47,17 @@ class PaperTradeService
     }
 
     /** Re-play every pending / open trade over the candles stored since its signal. Safe to call any time. */
-    public static function settle(?string $exchange = null, ?string $symbol = null): int
+    public static function settle(?int $comId = null): int
     {
         $query = PaperTrade::whereIn('status', ['pending', 'open']);
-        if ($exchange && $symbol) {
-            $query->where('exchange', $exchange)->where('symbol', $symbol);
+        if ($comId) {
+            $query->where('com_id', $comId);
         }
 
         $updated = 0;
         foreach ($query->get() as $t) {
             $candles = DB::table('stock_candles')
-                ->where('exchange', $t->exchange)->where('symbol', $t->symbol)->where('timeframe', 'daily')
+                ->where('com_id', $t->com_id)->where('timeframe', 'daily')
                 ->where('date', '>', $t->signal_date)->orderBy('date')->get(['date', 'open', 'high', 'low', 'close'])
                 ->map(fn ($c) => ['date' => $c->date, 'open' => (float) $c->open, 'high' => (float) $c->high, 'low' => (float) $c->low, 'close' => (float) $c->close])
                 ->all();

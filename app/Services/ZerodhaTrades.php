@@ -6,6 +6,7 @@ use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use PhpOffice\PhpSpreadsheet\Shared\Date as XlDate;
+use App\Models\Company;
 use App\Models\ZerodhaImport;
 use App\Models\ZerodhaTrade;
 
@@ -207,6 +208,13 @@ class ZerodhaTrades
                 $out['import_id'] = $import->id;
             }
 
+            // every row points at its company (a symbol we have not seen becomes a new company; the file's ISIN is kept there). A dry run never adds one.
+            foreach ($rows as &$r) {
+                $r['com_id'] = $dryRun ? (Company::lookup($r['symbol'], $r['exchange'])->id ?? null)
+                                       : Company::idFor($r['symbol'], $r['exchange'], ['isin' => $r['isin'] ?? null]);
+            }
+            unset($r);
+
             // what is already stored for these trade ids
             $known = [];
             foreach (array_chunk(array_unique(array_column($rows, 'trade_id')), 500) as $ids) {
@@ -254,7 +262,7 @@ class ZerodhaTrades
         return $out;
     }
 
-    const COLUMNS = ['exchange', 'segment', 'series', 'symbol', 'isin', 'trade_type', 'quantity', 'price', 'trade_id', 'order_id', 'trade_date', 'executed_at', 'product', 'source', 'import_id', 'created_at', 'updated_at'];
+    const COLUMNS = ['com_id', 'segment', 'series', 'trade_type', 'quantity', 'price', 'trade_id', 'order_id', 'trade_date', 'executed_at', 'product', 'source', 'import_id', 'created_at', 'updated_at'];
 
     private static function key(string $exchange, string $date, string $tradeId): string
     {
@@ -263,7 +271,7 @@ class ZerodhaTrades
 
     private static function sameTrade(ZerodhaTrade $have, array $r): bool
     {
-        return $have->symbol === $r['symbol'] && $have->trade_type === $r['trade_type']
+        return (int) $have->com_id === (int) $r['com_id'] && $have->trade_type === $r['trade_type']
             && (int) $have->quantity === $r['quantity'] && abs((float) $have->price - $r['price']) < 0.005;
     }
 
@@ -271,7 +279,7 @@ class ZerodhaTrades
     private static function fillGaps(ZerodhaTrade $have, array $r, string $now): void
     {
         $fill = [];
-        foreach (['isin', 'segment', 'series', 'order_id', 'executed_at', 'product'] as $c) {
+        foreach (['segment', 'series', 'order_id', 'executed_at', 'product'] as $c) {
             if (($have->$c === null || $have->$c === '') && !empty($r[$c])) $fill[$c] = $r[$c];
         }
         if ($fill) {

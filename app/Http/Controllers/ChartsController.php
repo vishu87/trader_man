@@ -13,6 +13,7 @@ use App\Models\PortfolioHolding;
 use App\Models\Watchlist;
 use App\Models\WatchlistItem;
 use App\Models\ChartView;
+use App\Models\Company;
 use App\Services\CandleStats;
 use App\Services\CandleSyncService;
 use App\Services\CandleCleaner;
@@ -73,59 +74,66 @@ class ChartsController extends Controller
 
         // a symbol is "followed" when ANY portfolio holding or watchlist row for it is followed
         $followed = [];
-        foreach ($holdings->where('follow', 1) as $h) $followed[$h->exchange . ':' . $h->zerodha_symbol] = true;
-        foreach ($items->where('follow', 1) as $i)    $followed[$i->exchange . ':' . $i->symbol] = true;
+        foreach ($holdings->where('follow', 1) as $h) $followed[Company::key($h->com_id)] = true;
+        foreach ($items->where('follow', 1) as $i)    $followed[Company::key($i->com_id)] = true;
 
         // the star rating lives on watchlist rows; a symbol in several lists shows the highest one
         $ratings = [];
         foreach ($items as $i) {
-            if ($i->rating !== null) $ratings[$i->exchange . ':' . $i->symbol] = max($ratings[$i->exchange . ':' . $i->symbol] ?? 0, (int) $i->rating);
+            if ($i->rating !== null) $ratings[Company::key($i->com_id)] = max($ratings[Company::key($i->com_id)] ?? 0, (int) $i->rating);
         }
 
         // the comment belongs to the symbol (kept on all its watchlist rows): the most recently saved one wins
         $comments = [];
         foreach ($items->sortBy('updated_at') as $i) {
-            if ($i->comment !== null && $i->comment !== '') $comments[$i->exchange . ':' . $i->symbol] = $i->comment;
+            if ($i->comment !== null && $i->comment !== '') $comments[Company::key($i->com_id)] = $i->comment;
         }
 
         // where each symbol lives. A chart can only be removed from here when it is in a watchlist and in NO portfolio bucket
         // (any holding row counts — owned, tracking-only or an empty placeholder — because the chart would simply stay visible).
         $in_portfolio = [];
-        foreach ($holdings as $h) $in_portfolio[$h->exchange . ':' . $h->zerodha_symbol] = true;
+        foreach ($holdings as $h) $in_portfolio[Company::key($h->com_id)] = true;
         $list_names = Watchlist::pluck('name', 'id');
         $in_watchlists = [];
-        foreach ($items as $i) $in_watchlists[$i->exchange . ':' . $i->symbol][$i->watchlist_id] = $list_names[$i->watchlist_id] ?? '—';
+        foreach ($items as $i) $in_watchlists[Company::key($i->com_id)][$i->watchlist_id] = $list_names[$i->watchlist_id] ?? '—';
 
         // Kite instrument tokens captured while fetching LTP — needed to open the symbol's chart on Kite
         $tokens = [];
-        foreach ($holdings as $h) if ($h->instrument_token) $tokens[$h->exchange . ':' . $h->zerodha_symbol] = (int) $h->instrument_token;
-        foreach ($items as $i)    if ($i->instrument_token) $tokens[$i->exchange . ':' . $i->symbol] ??= (int) $i->instrument_token;
+        foreach (Company::byId() as $c) if ($c->instrument_token) $tokens[$c->exchange . ':' . $c->symbol] = (int) $c->instrument_token;
 
         // every symbol we know about → the price lines we can draw for it
         $marks = [];
         foreach ($holdings->where('is_tracking', 0)->where('quantity', '>', 0) as $h) {
-            $marks[$h->exchange . ':' . $h->zerodha_symbol][] = [
+            $marks[Company::key($h->com_id)][] = [
                 'label' => 'Avg ' . ($bucket_names[$h->bucket_id] ?? ''), 'price' => (float) $h->avg_price, 'color' => '#2E6BFF',
             ];
         }
         foreach ($items as $i) {
-            $key = $i->exchange . ':' . $i->symbol;
+            $key = Company::key($i->com_id);
             if ($i->buy_price !== null) $marks[$key][] = ['label' => 'Buy', 'price' => (float) $i->buy_price, 'color' => '#0E9F5B'];
             if ($i->stop_loss !== null) $marks[$key][] = ['label' => 'Stop loss', 'price' => (float) $i->stop_loss, 'color' => '#E03131'];
         }
 
         // pick the symbols for the requested source
-        $picked = [];   // 'NSE:INFY' => ['exchange' => , 'symbol' => ]
-        $add = function ($exchange, $symbol) use (&$picked) { $picked[$exchange . ':' . $symbol] = ['exchange' => $exchange, 'symbol' => $symbol]; };
+        $picked = [];   // 'NSE:INFY' => ['com_id' => , 'exchange' => , 'symbol' => ]
+        $add = function ($com_id) use (&$picked) {
+            $c = Company::byId()[$com_id] ?? null;
+            if ($c) $picked[$c->exchange . ':' . $c->symbol] = ['com_id' => $c->id, 'exchange' => $c->exchange, 'symbol' => $c->symbol];
+        };
 
         if ($request->source === 'bucket') {
             $list = $request->id === 'all' ? $holdings : $holdings->where('bucket_id', (int) $request->id);
-            foreach ($list as $h) $add($h->exchange, $h->zerodha_symbol);
+            foreach ($list as $h) $add($h->com_id);
         } elseif ($request->source === 'watchlist') {
             $list = $request->id === 'all' ? $items : $items->where('watchlist_id', (int) $request->id);
-            foreach ($list as $i) $add($i->exchange, $i->symbol);
+            foreach ($list as $i) $add($i->com_id);
         } else {
-            $add($request->exchange ?: 'NSE', strtoupper(trim($request->symbol)));
+            // one named symbol: shown even when it is not a company yet (it just has no data until it is added)
+            $exchange = $request->exchange ?: 'NSE';
+            $symbol   = strtoupper(trim($request->symbol));
+            $c = Company::lookup($symbol, $exchange);
+            if ($c) $add($c->id);
+            else    $picked[$exchange . ':' . $symbol] = ['com_id' => null, 'exchange' => $exchange, 'symbol' => $symbol];
         }
 
         // "followed only" narrows a bucket / watchlist view. A single explicitly requested symbol is always shown.
@@ -188,9 +196,9 @@ class ChartsController extends Controller
         // so even the first visible candle already has its full moving-average history behind it.
         // RSI is smoothed over the whole history, so it is computed over more candles than are shown and then cut to the shown ones
         $withRsi = $request->boolean('rsi');
+        $company = Company::lookup($request->symbol, $request->exchange ?: 'NSE');
         $rows = DB::table('stock_candles')
-            ->where('exchange', $request->exchange ?: 'NSE')
-            ->where('symbol', strtoupper(trim($request->symbol)))
+            ->where('com_id', $company->id ?? 0)
             ->where('timeframe', $request->timeframe)
             ->orderByDesc('date')->limit($bars + ($withRsi ? self::RSI_WARMUP : 0))->get()->reverse()->values();
 
@@ -250,10 +258,12 @@ class ChartsController extends Controller
             return Response::json(['success' => false, 'message' => $validator->errors()->first()], 200);
         }
 
-        $view = ChartView::updateOrCreate(
-            ['exchange' => $request->exchange ?: 'NSE', 'symbol' => strtoupper(trim($request->symbol))],
-            ['last_viewed_at' => now()]
-        );
+        // only companies we know are tracked (a chart opened for a symbol that is not a company yet leaves no trace)
+        $company = Company::lookup($request->symbol, $request->exchange ?: 'NSE');
+        if (!$company) {
+            return Response::json(['success' => true, 'date' => now()->toDateString()], 200);
+        }
+        $view = ChartView::updateOrCreate(['com_id' => $company->id], ['last_viewed_at' => now()]);
 
         return Response::json(['success' => true, 'date' => $view->last_viewed_at->toDateString()], 200);
     }
@@ -281,7 +291,8 @@ class ChartsController extends Controller
         $symbol   = strtoupper(trim($request->symbol));
         $rating   = (int) $request->rating ?: null;
 
-        $count = WatchlistItem::where('exchange', $exchange)->where('symbol', $symbol)->update(['rating' => $rating, 'updated_at' => now()]);
+        $company = Company::lookup($symbol, $exchange);
+        $count = WatchlistItem::where('com_id', $company->id ?? 0)->update(['rating' => $rating, 'updated_at' => now()]);
         if ($count === 0) {
             return Response::json(['success' => false, 'message' => "{$exchange}:{$symbol} is not in any watchlist — add it to a watchlist to rate it"], 200);
         }
@@ -310,8 +321,10 @@ class ChartsController extends Controller
         $symbol   = strtoupper(trim($request->symbol));
         $values   = ['follow' => (int) $request->follow, 'updated_at' => now()];
 
-        $count = PortfolioHolding::where('exchange', $exchange)->where('zerodha_symbol', $symbol)->update($values)
-               + WatchlistItem::where('exchange', $exchange)->where('symbol', $symbol)->update($values);
+        $company = Company::lookup($symbol, $exchange);
+        $cid = $company->id ?? 0;
+        $count = PortfolioHolding::where('com_id', $cid)->update($values)
+               + WatchlistItem::where('com_id', $cid)->update($values);
 
         if ($count === 0) {
             return Response::json(['success' => false, 'message' => "{$exchange}:{$symbol} is not in the portfolio or any watchlist — add it first to follow it"], 200);
@@ -341,11 +354,14 @@ class ChartsController extends Controller
         $exchange = $request->exchange ?: 'NSE';
         $symbol   = strtoupper(trim($request->symbol));
 
-        if (PortfolioHolding::where('exchange', $exchange)->where('zerodha_symbol', $symbol)->exists()) {
+        $company = Company::lookup($symbol, $exchange);
+        $cid = $company->id ?? 0;
+
+        if (PortfolioHolding::where('com_id', $cid)->exists()) {
             return Response::json(['success' => false, 'message' => "{$exchange}:{$symbol} is in the portfolio — it can only be removed from there"], 200);
         }
 
-        $count = WatchlistItem::where('exchange', $exchange)->where('symbol', $symbol)->delete();
+        $count = WatchlistItem::where('com_id', $cid)->delete();
         if ($count === 0) {
             return Response::json(['success' => false, 'message' => "{$exchange}:{$symbol} is not in any watchlist"], 200);
         }
