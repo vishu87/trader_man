@@ -384,7 +384,7 @@ const kiteChartUrl = (i) => `https://kite.zerodha.com/markets/ext/chart/web/ciq/
             </div>
 
             <!-- Toolbar -->
-            <div class="d-flex align-items-center gap-2 m-3">
+            <div class="d-flex align-items-center gap-2 mx-3 mt-3 mb-2">
                 <div v-if="activeList" class="d-flex align-items-center gap-2">
                     <span class="fw-semibold">{{ activeList.name }}</span>
                     <button class="tbl-icon-btn" title="Rename watchlist" @click="openEditList"><i class="bi bi-pencil"></i></button>
@@ -402,40 +402,6 @@ const kiteChartUrl = (i) => `https://kite.zerodha.com/markets/ext/chart/web/ciq/
                     <button class="btn-secondary-sm" title="Position sizing: the most you accept losing on one trade" @click="showRisk = true">
                         <i class="bi bi-sliders"></i> Max loss ₹{{ fmtNum(maxLoss) }}
                     </button>
-                    <select v-model="viewFilter" class="form-select form-select-sm" style="width:auto" title="Charts you have (not) opened in the popup today">
-                        <option value="all">Viewed or not</option>
-                        <option value="not_today">Not viewed today</option>
-                        <option value="today">Viewed today</option>
-                    </select>
-                    <select v-model="followFilter" class="form-select form-select-sm" style="width:auto" title="Show only the symbols you follow">
-                        <option value="all">All symbols</option>
-                        <option value="followed">Followed only</option>
-                    </select>
-                    <select v-model="tradeFilter" class="form-select form-select-sm" style="width:auto" title="Symbols that have an active trade in the Trades section">
-                        <option value="all">In trade or not</option>
-                        <option value="yes">In trade</option>
-                        <option value="no">Not in trade</option>
-                    </select>
-                    <select v-model="yellowWeekly" class="form-select form-select-sm" style="width:auto" title="Weekly chart: a yellow volume candle (up candle, volume more than 3× its 21-period average) — the current candle, the last one, or either">
-                        <option value="all">Weekly: any</option>
-                        <option value="any">Weekly: yellow (current or last)</option>
-                        <option value="current">Weekly: yellow now</option>
-                        <option value="last">Weekly: yellow last</option>
-                    </select>
-                    <select v-model="yellowMonthly" class="form-select form-select-sm" style="width:auto" title="Monthly chart: a yellow volume candle (up candle, volume more than 3× its 21-period average) — the current candle, the last one, or either">
-                        <option value="all">Monthly: any</option>
-                        <option value="any">Monthly: yellow (current or last)</option>
-                        <option value="current">Monthly: yellow now</option>
-                        <option value="last">Monthly: yellow last</option>
-                    </select>
-                    <select v-model="ratingFilter" class="form-select form-select-sm" style="width:auto" title="Filter by your star rating">
-                        <option :value="0">Any rating</option>
-                        <option :value="5">5 stars</option>
-                        <option :value="4">4 stars +</option>
-                        <option :value="3">3 stars +</option>
-                        <option :value="2">2 stars +</option>
-                        <option value="none">Not rated</option>
-                    </select>
                     <a class="btn-secondary-sm" :href="chartsUrl" target="_blank" rel="noopener">
                         <i class="bi bi-bar-chart-line"></i> Charts
                     </a>
@@ -448,6 +414,44 @@ const kiteChartUrl = (i) => `https://kite.zerodha.com/markets/ext/chart/web/ciq/
                         <i class="bi bi-plus-lg"></i> Add Symbol
                     </button>
                 </div>
+            </div>
+
+            <!-- Filters -->
+            <div class="d-flex flex-wrap align-items-center gap-2 mx-3 mb-3 wl-filters">
+                <select v-model="viewFilter" class="form-select form-select-sm" style="width:auto" title="Charts you have (not) opened in the popup today">
+                    <option value="all">Viewed or not</option>
+                    <option value="not_today">Not viewed today</option>
+                    <option value="today">Viewed today</option>
+                </select>
+                <select v-model="followFilter" class="form-select form-select-sm" style="width:auto" title="Show only the symbols you follow">
+                    <option value="all">All symbols</option>
+                    <option value="followed">Followed only</option>
+                </select>
+                <select v-model="tradeFilter" class="form-select form-select-sm" style="width:auto" title="Symbols that have an active trade in the Trades section">
+                    <option value="all">In trade or not</option>
+                    <option value="yes">In trade</option>
+                    <option value="no">Not in trade</option>
+                </select>
+                <select v-model="yellowWeekly" class="form-select form-select-sm" style="width:auto" title="Weekly chart: a yellow volume candle (up candle, volume more than 3× its 21-period average) — the current candle, the last one, or either">
+                    <option value="all">Weekly: any</option>
+                    <option value="any">Weekly: yellow (current or last)</option>
+                    <option value="current">Weekly: yellow now</option>
+                    <option value="last">Weekly: yellow last</option>
+                </select>
+                <select v-model="yellowMonthly" class="form-select form-select-sm" style="width:auto" title="Monthly chart: a yellow volume candle (up candle, volume more than 3× its 21-period average) — the current candle, the last one, or either">
+                    <option value="all">Monthly: any</option>
+                    <option value="any">Monthly: yellow (current or last)</option>
+                    <option value="current">Monthly: yellow now</option>
+                    <option value="last">Monthly: yellow last</option>
+                </select>
+                <select v-model="ratingFilter" class="form-select form-select-sm" style="width:auto" title="Filter by your star rating">
+                    <option :value="0">Any rating</option>
+                    <option :value="5">5 stars</option>
+                    <option :value="4">4 stars +</option>
+                    <option :value="3">3 stars +</option>
+                    <option :value="2">2 stars +</option>
+                    <option value="none">Not rated</option>
+                </select>
             </div>
 
             <!-- Table -->

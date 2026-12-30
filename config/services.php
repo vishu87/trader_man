@@ -81,6 +81,14 @@ return [
         'model'            => env('OPENAI_MODEL', 'gpt-5'),
         // reasoning models only (gpt-5, o-series): low | medium | high. Leave empty for a non-reasoning model such as gpt-4o.
         'reasoning_effort' => env('OPENAI_REASONING_EFFORT', 'medium'),
+
+        // Company reviews (CompanyReviewer). FULL review = web research, run rarely; TECHNICAL refresh = our own data only, cheap, run monthly.
+        'review_model'          => env('OPENAI_REVIEW_MODEL'),                    // empty = OPENAI_MODEL
+        'review_effort'         => env('OPENAI_REVIEW_EFFORT', 'low'),            // low | medium | high ('' for a non-reasoning model)
+        'review_search_context' => env('OPENAI_REVIEW_SEARCH_CONTEXT', 'low'),    // how much page text each web search brings in: low | medium | high
+        'review_max_searches'   => (int) env('OPENAI_REVIEW_MAX_SEARCHES', 10),   // hard cap on web searches per full review
+        'tech_model'            => env('OPENAI_TECH_MODEL', 'gpt-5.4-mini'),
+        'tech_effort'           => env('OPENAI_TECH_EFFORT', 'low'),
     ],
 
     'anthropic' => [

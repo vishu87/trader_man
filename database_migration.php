@@ -741,3 +741,10 @@ CREATE TABLE `company_reviews` (
   PRIMARY KEY (`id`),
   INDEX (`com_id`)
 ) ENGINE=InnoDB;
+
+-- ─── Review kinds: full (web research, ~quarterly) and technical refresh (own data only, monthly) ──
+-- migrations: 2026_12_31_000005_company_review_kinds.php
+ALTER TABLE `company_reviews` ADD `kind` VARCHAR(10) NOT NULL DEFAULT 'full' AFTER `com_id`,       -- full | technical
+  ADD `search_calls` SMALLINT UNSIGNED NOT NULL DEFAULT 0, ADD `cost_usd` DECIMAL(8,4) NULL;        -- estimated, from tokens + web searches
+ALTER TABLE `companies` ADD `ai_full_reviewed_at` DATETIME NULL AFTER `ai_reviewed_at`;           -- ai_reviewed_at = last review of either kind
+UPDATE `companies` SET `ai_full_reviewed_at` = `ai_reviewed_at` WHERE `ai_reviewed_at` IS NOT NULL;

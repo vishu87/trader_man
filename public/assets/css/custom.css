@@ -2547,3 +2547,14 @@ tr.trade-detail-row > td {
   font-size: 12.5px;
   padding: 3px 0;
 }
+
+.cd-paste {
+  border: 1px dashed #c9d3e0;
+  border-radius: 6px;
+  padding: 10px;
+  margin-bottom: 10px;
+  background: #fafbfd;
+}
+.cd-paste textarea {
+  font-size: 12px;
+}

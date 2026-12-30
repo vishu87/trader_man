@@ -52,7 +52,7 @@ $chip = fn ($v) => $v === null ? 'n/a' : number_format((float) $v, 1);
   <div class="sub">
     {{ $c->exchange }}:{{ $c->symbol }}@if($c->isin) · {{ $c->isin }}@endif
     @if($c->sector) · {{ $c->sector }}@endif @if($c->industry) / {{ $c->industry }}@endif
-    <br>AI research report · generated {{ substr((string) $r->created_at, 0, 16) }}@if($r->model) · {{ $r->model }}@endif · data confidence: <b>{{ $r->data_confidence ?: 'n/a' }}</b>
+    <br>AI research report · generated {{ substr((string) $r->created_at, 0, 16) }}@if($r->model) · {{ $r->model }}@endif @if(($r->kind ?? 'full') === 'technical') · technical refresh (fundamentals from the last full review)@endif @if($r->cost_usd !== null) · est. cost ${{ number_format((float) $r->cost_usd, 2) }}@endif · data confidence: <b>{{ $r->data_confidence ?: 'n/a' }}</b>
   </div>
 
   <div class="ratings">

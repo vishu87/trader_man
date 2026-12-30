@@ -35,6 +35,7 @@ class CompaniesController extends Controller
             'sector' => $c->sector, 'industry' => $c->industry,
             'financial_rating' => $c->financial_rating !== null ? (float) $c->financial_rating : null, 'technical_rating' => $c->technical_rating !== null ? (float) $c->technical_rating : null,
             'overall_rating' => $c->overall_rating !== null ? (float) $c->overall_rating : null, 'ai_verdict' => $c->ai_verdict, 'ai_reviewed_at' => $c->ai_reviewed_at ? substr((string) $c->ai_reviewed_at, 0, 16) : null,
+            'ai_full_reviewed_at' => $c->ai_full_reviewed_at ? substr((string) $c->ai_full_reviewed_at, 0, 16) : null,
             'listing_date' => $c->listing_date ? substr((string) $c->listing_date, 0, 10) : null,
             'instrument_token' => $c->instrument_token ? (int) $c->instrument_token : null,
             'yellow_weekly' => (int) $c->yellow_weekly, 'yellow_monthly' => (int) $c->yellow_monthly,
@@ -154,7 +155,8 @@ class CompaniesController extends Controller
         $rep = json_decode((string) $r->report, true) ?: [];
         $sc  = $rep['scorecard'] ?? [];
         return [
-            'id' => $r->id, 'created_at' => substr((string) $r->created_at, 0, 16), 'model' => $r->model, 'source' => $r->source,
+            'id' => $r->id, 'created_at' => substr((string) $r->created_at, 0, 16), 'model' => $r->model, 'source' => $r->source, 'kind' => $r->kind,
+            'cost_usd' => $r->cost_usd !== null ? (float) $r->cost_usd : null, 'search_calls' => (int) $r->search_calls,
             'financial_rating' => $r->financial_rating !== null ? (float) $r->financial_rating : null, 'technical_rating' => $r->technical_rating !== null ? (float) $r->technical_rating : null,
             'overall_rating' => $r->overall_rating !== null ? (float) $r->overall_rating : null, 'band' => CompanyReviewer::band($r->overall_rating !== null ? (float) $r->overall_rating : null),
             'verdict' => $r->verdict, 'data_confidence' => $r->data_confidence,
@@ -173,8 +175,8 @@ class CompaniesController extends Controller
         $buckets = DB::table('trades as t')->join('trade_buckets as b', 'b.id', '=', 't.bucket_id')->where('t.com_id', $c->id)->pluck('b.name')->all();
         $latest  = DB::table('company_reviews')->where('com_id', $c->id)->orderByDesc('id')->first();
         $history = DB::table('company_reviews')->where('com_id', $c->id)->orderByDesc('id')->limit(10)
-            ->get(['id', 'created_at', 'financial_rating', 'technical_rating', 'overall_rating', 'verdict'])
-            ->map(fn ($h) => ['id' => $h->id, 'created_at' => substr((string) $h->created_at, 0, 16), 'financial_rating' => $h->financial_rating, 'technical_rating' => $h->technical_rating, 'overall_rating' => $h->overall_rating, 'verdict' => $h->verdict])->values();
+            ->get(['id', 'created_at', 'financial_rating', 'technical_rating', 'overall_rating', 'verdict', 'model', 'kind', 'cost_usd'])
+            ->map(fn ($h) => ['id' => $h->id, 'created_at' => substr((string) $h->created_at, 0, 16), 'financial_rating' => $h->financial_rating, 'technical_rating' => $h->technical_rating, 'overall_rating' => $h->overall_rating, 'verdict' => $h->verdict, 'model' => $h->model, 'kind' => $h->kind, 'cost_usd' => $h->cost_usd !== null ? (float) $h->cost_usd : null])->values();
 
         $state = Cache::get(ReviewCompanies::statusKey($c->id));
         if ($state && ($state['state'] ?? '') === 'running' && time() - (int) ($state['started'] ?? 0) > 1800) $state = null;   // a run that died
@@ -191,7 +193,7 @@ class CompaniesController extends Controller
             'review' => $latest ? self::reviewSummary($latest) : null,
             'history' => $history,
             'state' => $state,
-            'ai' => ['key_set' => CompanyReviewer::keySet(), 'model' => CompanyReviewer::modelName()],
+            'ai' => ['key_set' => CompanyReviewer::keySet(), 'model' => CompanyReviewer::fullModel(), 'tech_model' => (string) config('services.openai.tech_model')],
         ], 200);
     }
 
@@ -202,6 +204,8 @@ class CompaniesController extends Controller
 
         $c = $this->find($request);
         if (!$c) return $this->fail('That company is not in the list');
+        $mode = $request->input('mode') === 'technical' ? 'technical' : 'full';
+        if ($mode === 'technical' && $c->financial_rating === null) return $this->fail('There is no full review yet — run a full review first');
         if (!CompanyReviewer::keySet()) return $this->fail('OPENAI_API_KEY is not set. Add it to .env (and save the file); if the config is cached run `php artisan config:clear`.');
 
         $state = Cache::get(ReviewCompanies::statusKey($c->id));
@@ -213,10 +217,41 @@ class CompaniesController extends Controller
         Cache::put(ReviewCompanies::statusKey($c->id), $state, 3600);
 
         $log = storage_path('logs/company_review.log');
-        $cmd = escapeshellarg(HistoryFetcher::phpBin()) . ' ' . escapeshellarg(base_path('artisan')) . ' companies:review --com=' . (int) $c->id . ' >> ' . escapeshellarg($log) . ' 2>&1';
+        $cmd = escapeshellarg(HistoryFetcher::phpBin()) . ' ' . escapeshellarg(base_path('artisan')) . ' companies:review --com=' . (int) $c->id . ' --mode=' . $mode . ' >> ' . escapeshellarg($log) . ' 2>&1';
         exec('nohup sh -c ' . escapeshellarg($cmd) . ' > /dev/null 2>&1 &');
 
         return Response::json(['success' => true, 'message' => 'Review started', 'state' => $state], 200);
+    }
+
+    /** The prompt to paste into ChatGPT / Claude in a browser (no API, no cost). */
+    public function reviewPrompt(Request $request)
+    {
+        User::AuthenticateUser($request->header('apiToken'));
+
+        $c = $this->find($request);
+        if (!$c) return $this->fail('That company is not in the list');
+
+        return Response::json(['success' => true, 'prompt' => (new CompanyReviewer())->manualPrompt($c)], 200);
+    }
+
+    /** Save an answer pasted back from ChatGPT / Claude. */
+    public function reviewImport(Request $request)
+    {
+        User::AuthenticateUser($request->header('apiToken'));
+
+        $validator = Validator::make($request->all(), ['text' => 'required|string|max:400000', 'source' => 'required|in:chatgpt,claude,other']);
+        if (!$validator->passes()) return $this->fail($validator->errors()->first());
+
+        $c = $this->find($request);
+        if (!$c) return $this->fail('That company is not in the list');
+
+        try {
+            $r = (new CompanyReviewer())->import($c, (string) $request->text, $request->source);
+        } catch (\RuntimeException $e) {
+            return $this->fail($e->getMessage());
+        }
+
+        return Response::json(['success' => true, 'message' => "Saved — overall {$r['overall_rating']}", 'review' => $r], 200);
     }
 
     public function reviewStatus(Request $request)

@@ -33,6 +33,12 @@ class CompanyReviewer
         'long_term_trend' => ['Long-term trend', 25], 'ma_alignment' => ['Moving-average alignment', 20], 'momentum' => ['Momentum (RSI / MACD)', 15],
         'volume' => ['Volume & accumulation', 15], 'relative_strength' => ['Relative strength', 15], 'levels' => ['Support / resistance / risk-reward', 10],
     ];
+    /** USD per 1M tokens: [input, cached input, output]. Longest matching model-name prefix wins. Used only for the cost estimate shown. */
+    const PRICES = [
+        'gpt-5.4-mini' => [0.75, 0.075, 4.5], 'gpt-5.4-nano' => [0.2, 0.02, 1.25], 'gpt-5.4' => [2.5, 0.25, 15.0],
+    ];
+    const SEARCH_CALL_USD = 0.01;   // web search tool: $10 per 1,000 calls
+
     const ASSESSMENTS = ['Attractive', 'Gradual Accumulation', 'Watchlist', 'Avoid'];
 
     /** @var callable|null fn(string $system, string $user, array $schema): array{text: string, input_tokens: int, output_tokens: int, model: string} */
@@ -42,6 +48,21 @@ class CompanyReviewer
     {
         $this->llm = $llm;
     }
+
+    /** Estimated USD for one call; null when the model's price is not known. */
+    public static function cost(string $model, int $in, int $cached, int $out, int $searches = 0): ?float
+    {
+        $best = null;
+        foreach (self::PRICES as $prefix => $p) {
+            if (str_starts_with($model, $prefix) && ($best === null || strlen($prefix) > strlen($best))) $best = $prefix;
+        }
+        if ($best === null) return null;
+        [$pi, $pc, $po] = self::PRICES[$best];
+        $cached = min($cached, $in);
+        return round((($in - $cached) * $pi + $cached * $pc + $out * $po) / 1e6 + $searches * self::SEARCH_CALL_USD, 4);
+    }
+
+    public static function fullModel(): string { return (string) (config('services.openai.review_model') ?: config('services.openai.model')); }
 
     // ─── Is it usable ────────────────────────────────────────────────────────
 
@@ -86,7 +107,7 @@ class CompanyReviewer
      *
      * @return array the stored review row as an array (id, ratings, verdict, …)
      */
-    public function review(Company $company, string $source = 'manual'): array
+    public function review(Company $company, string $source = 'manual', string $mode = 'full'): array
     {
         if ($this->llm === null && !self::keySet()) {
             throw new \RuntimeException('OPENAI_API_KEY is not set. Add it to .env (and save the file); if the config is cached run `php artisan config:clear`.');
@@ -97,46 +118,195 @@ class CompanyReviewer
             throw new \RuntimeException("Daily limit of {$cap} company reviews reached (AI_MAX_REVIEWS_PER_DAY) — it resets tomorrow");
         }
 
-        $call   = $this->llm ?? [$this, 'callOpenAi'];
-        $answer = $call(self::systemPrompt(), $this->userPrompt($company), self::schema());
+        $call = $this->llm ?? [$this, 'callOpenAi'];
 
-        $data = json_decode((string) $answer['text'], true);
-        if (!is_array($data) || !isset($data['financial_scores'], $data['technical_scores'], $data['scorecard'])) {
+        if ($mode === 'technical') return $this->technical($company, $call, $source);
+
+        $answer = $call(self::systemPrompt(), $this->userPrompt($company), self::schema(), 'full');
+
+        $data = self::parse((string) $answer['text']);
+
+        return $this->store($company, $data, $answer, $source);
+    }
+
+    // ─── Technical refresh: our own data only, no web search, a small model ──
+
+    public static function technicalSchema(): array
+    {
+        $str = ['type' => 'string']; $strs = ['type' => 'array', 'items' => $str];
+        $obj = fn (array $props) => ['type' => 'object', 'additionalProperties' => false, 'required' => array_keys($props), 'properties' => $props];
+        return $obj([
+            'technical_scores' => ['type' => 'array', 'items' => $obj(['key' => ['type' => 'string', 'enum' => array_keys(self::TECHNICAL)], 'score' => ['type' => 'number'], 'rationale' => $str])],
+            'summary' => $strs, 'bullets' => $strs,
+            'technical_trend' => $str, 'accumulation_zone' => $str, 'breakout_entry' => $str, 'invalidation' => $str,
+        ]);
+    }
+
+    public static function technicalSystemPrompt(): string
+    {
+        $tw = implode(', ', array_map(fn ($k) => self::TECHNICAL[$k][0] . ' ' . self::TECHNICAL[$k][1] . '%', array_keys(self::TECHNICAL)));
+        return <<<PROMPT
+You are a disciplined technical analyst for Indian equities (long-only, delivery). You are given pre-computed market data for ONE stock: candle tables with moving averages, indicators, ChartInk signals and Fibonacci levels. You cannot browse; use only what is given (you may derive RSI, MACD, ADX, OBV from the candles and say they are derived).
+
+Score each technical parameter 0-10 (one decimal) with a one-sentence rationale: {$tw}. The rating is computed from your scores by fixed weights, so score each on its own. Relative strength: judge from the stock's own trend / returns if no index data is given, and say so.
+Also give: a short summary (2-4 sentences in "summary"), key bullets, the technical trend (one line), an accumulation zone, a breakout entry and an invalidation level as price levels in ₹ (text, e.g. "₹1,180 - 1,240"; "n/a" if unsupported).
+Never invent data. Plain text only inside strings.
+PROMPT;
+    }
+
+    private function technical(Company $company, callable $call, string $source): array
+    {
+        $last = DB::table('company_reviews')->where('com_id', $company->id)->orderByDesc('id')->first();
+        if (!$last || $company->financial_rating === null) {
+            throw new \RuntimeException('There is no full review yet — the financial rating comes from it. Run a full review first.');
+        }
+
+        $ctx = "Company: {$company->name}\nListing: {$company->exchange}:{$company->symbol}\nToday: " . today()->toDateString()
+            . "\nLast full review: financial rating {$company->financial_rating}, verdict " . ($company->ai_verdict ?: 'n/a') . " (context only — do not rate fundamentals)\n"
+            . "\n=== OUR DATA (computed by code from stored candles — treat as accurate) ===\n" . $this->technicalPack($company)
+            . "\n\n=== TASK ===\nRefresh the technical analysis from this data and answer as JSON.";
+        $answer = $call(self::technicalSystemPrompt(), $ctx, self::technicalSchema(), 'technical');
+        $t = json_decode((string) $answer['text'], true);
+        if (!is_array($t) || !isset($t['technical_scores']) || !is_array($t['technical_scores'])) {
             throw new \RuntimeException('The AI answer was not in the expected format — try again');
         }
 
+        // the new report = the last report with the technical parts replaced
+        $rep = json_decode((string) $last->report, true) ?: [];
+        $str = fn ($v) => is_scalar($v) ? (string) $v : '';
+        $list = fn ($v) => is_array($v) ? array_values(array_map($str, array_filter($v, 'is_scalar'))) : [];
+        $rep['technical_scores'] = array_values(array_map(fn ($r) => ['key' => $str($r['key'] ?? ''), 'score' => $r['score'] ?? null, 'rationale' => $str($r['rationale'] ?? '')], array_filter($t['technical_scores'], 'is_array')));
+        foreach (['technical_trend', 'accumulation_zone', 'breakout_entry', 'invalidation'] as $k) {
+            if (($v = $str($t[$k] ?? '')) !== '') $rep['scorecard'][$k] = $v;
+        }
+        $rep['sections'] = array_values(array_filter((array) ($rep['sections'] ?? []), fn ($s) => ($s['key'] ?? '') !== 'technical_refresh'));
+        $rep['sections'][] = ['key' => 'technical_refresh', 'title' => 'Technical update — ' . today()->toDateString(), 'paragraphs' => $list($t['summary'] ?? []), 'bullets' => $list($t['bullets'] ?? []), 'tables' => []];
+
+        $tech = self::weighted(self::scoreMap($rep['technical_scores']), self::TECHNICAL);
+        if ($tech === null) throw new \RuntimeException('The answer had no usable technical scores (each needs a key from the list and a number 0-10)');
+        $fin     = (float) $company->financial_rating;
+        $overall = self::overall($fin, $tech);
+        $rep['_ratings'] = ['financial' => $fin, 'technical' => $tech, 'overall' => $overall, 'band' => self::band($overall)];
+        $now = now();
+
+        return DB::transaction(function () use ($company, $rep, $fin, $tech, $overall, $answer, $source, $now, $last) {
+            $id = DB::table('company_reviews')->insertGetId([
+                'com_id' => $company->id, 'kind' => 'technical', 'financial_rating' => $fin, 'technical_rating' => $tech, 'overall_rating' => $overall,
+                'verdict' => $company->ai_verdict, 'data_confidence' => $last->data_confidence,
+                'report' => json_encode($rep, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                'model' => mb_substr((string) ($answer['model'] ?? ''), 0, 60), 'input_tokens' => (int) ($answer['input_tokens'] ?? 0), 'output_tokens' => (int) ($answer['output_tokens'] ?? 0),
+                'search_calls' => 0, 'cost_usd' => $answer['cost_usd'] ?? null, 'source' => $source, 'created_at' => $now,
+            ]);
+            DB::table('companies')->where('id', $company->id)->update(['technical_rating' => $tech, 'overall_rating' => $overall, 'ai_reviewed_at' => $now]);
+            Company::flushCache();
+            return ['id' => $id, 'kind' => 'technical', 'financial_rating' => $fin, 'technical_rating' => $tech, 'overall_rating' => $overall, 'verdict' => $company->ai_verdict, 'data_confidence' => $last->data_confidence, 'cost_usd' => $answer['cost_usd'] ?? null];
+        });
+    }
+
+    // ─── Manual route: the prompt goes to ChatGPT / Claude in a browser, the answer is pasted back ───
+
+    const MANUAL_SOURCES = ['chatgpt' => 'ChatGPT', 'claude' => 'Claude', 'other' => 'Other AI'];
+
+    /** The whole prompt for a chat window: instructions, our data, and the exact JSON the answer must be. */
+    public function manualPrompt(Company $company): string
+    {
+        return self::systemPrompt()
+            . "\n\n" . $this->userPrompt($company)
+            . "\n\n=== ANSWER FORMAT ===\nUse your web search / research tool for the fundamentals. Then reply with ONE JSON object and nothing else: no introduction, no closing remarks, no markdown outside the JSON. Put it in a single ```json code block. It must follow this JSON Schema exactly (every field required; use \"unverified\" or \"n/a\" text, or null where numbers are allowed, instead of leaving anything out):\n"
+            . json_encode(self::schema(), JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    }
+
+    /** Store an answer pasted from a chat window. Throws \RuntimeException with a message fit to show. */
+    public function import(Company $company, string $text, string $source): array
+    {
+        $label = self::MANUAL_SOURCES[$source] ?? self::MANUAL_SOURCES['other'];
+        $data  = self::parse($text);
+
+        return $this->store($company, $data, ['text' => $text, 'model' => "{$label} (pasted)", 'input_tokens' => 0, 'output_tokens' => 0], 'manual');
+    }
+
+    /** Pull the JSON object out of an answer (code fences, a sentence before / after) and make it safe for the report page. */
+    public static function parse(string $text): array
+    {
+        $text = trim($text);
+        $data = json_decode($text, true);
+        if (!is_array($data)) {
+            $from = strpos($text, '{');
+            $to   = strrpos($text, '}');
+            $data = ($from !== false && $to > $from) ? json_decode(substr($text, $from, $to - $from + 1), true) : null;
+        }
+        if (!is_array($data)) {
+            throw new \RuntimeException('Could not read that as JSON — it may be cut off. Ask the AI to "continue" or answer again in the exact JSON format, then paste the whole JSON.');
+        }
+        if (!isset($data['financial_scores'], $data['technical_scores']) || !is_array($data['financial_scores']) || !is_array($data['technical_scores'])) {
+            throw new \RuntimeException('The JSON has no financial_scores / technical_scores — it is not in the requested format.');
+        }
+
+        // fill what the report page reads, so a missing field never breaks it
+        $str = fn ($v) => is_scalar($v) ? (string) $v : '';
+        $list = fn ($v) => is_array($v) ? array_values(array_map($str, array_filter($v, 'is_scalar'))) : [];
+        $data['company'] = ['name' => $str($data['company']['name'] ?? ''), 'sector' => $str($data['company']['sector'] ?? ''), 'industry' => $str($data['company']['industry'] ?? ''), 'business_summary' => $str($data['company']['business_summary'] ?? '')];
+        $data['sections'] = array_values(array_map(fn ($sec) => [
+            'key' => $str($sec['key'] ?? ''), 'title' => $str($sec['title'] ?? ''), 'paragraphs' => $list($sec['paragraphs'] ?? []), 'bullets' => $list($sec['bullets'] ?? []),
+            'tables' => array_values(array_map(fn ($t) => [
+                'caption' => $str($t['caption'] ?? ''), 'headers' => $list($t['headers'] ?? []),
+                'rows' => array_values(array_map($list, array_filter((array) ($t['rows'] ?? []), 'is_array'))),
+            ], array_filter((array) ($sec['tables'] ?? []), 'is_array'))),
+        ], array_filter((array) ($data['sections'] ?? []), 'is_array')));
+        foreach (['financial_scores', 'technical_scores'] as $k) {
+            $data[$k] = array_values(array_map(fn ($r) => ['key' => $str($r['key'] ?? ''), 'score' => $r['score'] ?? null, 'rationale' => $str($r['rationale'] ?? '')], array_filter($data[$k], 'is_array')));
+        }
+        $data['risks'] = array_values(array_map(fn ($r) => ['area' => $str($r['area'] ?? ''), 'level' => in_array($r['level'] ?? '', ['Low', 'Moderate', 'High'], true) ? $r['level'] : 'Moderate', 'note' => $str($r['note'] ?? '')], array_filter((array) ($data['risks'] ?? []), 'is_array')));
+        $v = (array) ($data['valuation'] ?? []);
+        $num = fn ($x) => is_numeric($x) ? (float) $x : null;
+        $data['valuation'] = ['bear_fair_value' => $num($v['bear_fair_value'] ?? null), 'base_fair_value' => $num($v['base_fair_value'] ?? null), 'bull_fair_value' => $num($v['bull_fair_value'] ?? null), 'status' => $str($v['status'] ?? ''), 'note' => $str($v['note'] ?? '')];
+        $sc = (array) ($data['scorecard'] ?? []);
+        $card = [];
+        foreach (['data_confidence', 'business_quality', 'financial_risk', 'valuation_status', 'technical_trend', 'fair_value', 'accumulation_zone', 'breakout_entry', 'invalidation', 'horizon', 'assessment'] as $k) $card[$k] = $str($sc[$k] ?? '');
+        foreach (['positives', 'concerns', 'monitor'] as $k) $card[$k] = $list($sc[$k] ?? []);
+        $data['scorecard'] = $card;
+        $data['unverified'] = $list($data['unverified'] ?? []);
+        $data['sources'] = array_values(array_map(fn ($x) => ['title' => $str($x['title'] ?? ''), 'url' => $str($x['url'] ?? '')], array_filter((array) ($data['sources'] ?? []), 'is_array')));
+
+        return $data;
+    }
+
+    /** Score, store the report and update the company. */
+    private function store(Company $company, array $data, array $answer, string $source): array
+    {
         $fin  = self::weighted(self::scoreMap($data['financial_scores']), self::FINANCIAL);
         $tech = self::weighted(self::scoreMap($data['technical_scores']), self::TECHNICAL);
         if ($fin === null && $tech === null) {
-            throw new \RuntimeException('The AI answer had no scores — try again');
+            throw new \RuntimeException('The answer had no usable scores (each score needs a key from the list and a number 0-10)');
         }
         $overall = self::overall($fin, $tech);
 
         $assessment = (string) ($data['scorecard']['assessment'] ?? '');
         $verdict    = in_array($assessment, self::ASSESSMENTS, true) ? $assessment : null;
-        $confidence = (string) ($data['scorecard']['data_confidence'] ?? '') ?: null;
+        $confidence = in_array($data['scorecard']['data_confidence'] ?? '', ['High', 'Medium', 'Low'], true) ? $data['scorecard']['data_confidence'] : null;
 
         $data['_ratings'] = ['financial' => $fin, 'technical' => $tech, 'overall' => $overall, 'band' => self::band($overall)];
         $now = now();
 
         return DB::transaction(function () use ($company, $data, $fin, $tech, $overall, $verdict, $confidence, $answer, $source, $now) {
             $id = DB::table('company_reviews')->insertGetId([
-                'com_id' => $company->id, 'financial_rating' => $fin, 'technical_rating' => $tech, 'overall_rating' => $overall,
+                'com_id' => $company->id, 'kind' => 'full', 'financial_rating' => $fin, 'technical_rating' => $tech, 'overall_rating' => $overall,
                 'verdict' => $verdict, 'data_confidence' => $confidence,
                 'report' => json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
-                'model' => (string) ($answer['model'] ?? ''), 'input_tokens' => (int) ($answer['input_tokens'] ?? 0), 'output_tokens' => (int) ($answer['output_tokens'] ?? 0),
+                'model' => mb_substr((string) ($answer['model'] ?? ''), 0, 60), 'input_tokens' => (int) ($answer['input_tokens'] ?? 0), 'output_tokens' => (int) ($answer['output_tokens'] ?? 0),
+                'search_calls' => (int) ($answer['search_calls'] ?? 0), 'cost_usd' => $answer['cost_usd'] ?? null,
                 'source' => $source, 'created_at' => $now,
             ]);
 
-            $update = ['financial_rating' => $fin, 'technical_rating' => $tech, 'overall_rating' => $overall, 'ai_verdict' => $verdict, 'ai_reviewed_at' => $now];
+            $update = ['financial_rating' => $fin, 'technical_rating' => $tech, 'overall_rating' => $overall, 'ai_verdict' => $verdict, 'ai_reviewed_at' => $now, 'ai_full_reviewed_at' => $now];
             $co = $data['company'] ?? [];
-            if (!empty($co['name']) && !$company->name)  $update['name'] = mb_substr(trim($co['name']), 0, 255);
+            if (!empty($co['name']) && !$company->name)  $update['name'] = mb_substr(trim($co['name']), 0, 150);
             if (!empty($co['sector']))   $update['sector']   = mb_substr(trim($co['sector']), 0, 120);
             if (!empty($co['industry'])) $update['industry'] = mb_substr(trim($co['industry']), 0, 120);
             DB::table('companies')->where('id', $company->id)->update($update);
             Company::flushCache();
 
-            return ['id' => $id, 'financial_rating' => $fin, 'technical_rating' => $tech, 'overall_rating' => $overall, 'verdict' => $verdict, 'data_confidence' => $confidence];
+            return ['id' => $id, 'kind' => 'full', 'financial_rating' => $fin, 'technical_rating' => $tech, 'overall_rating' => $overall, 'verdict' => $verdict, 'data_confidence' => $confidence, 'cost_usd' => $answer['cost_usd'] ?? null];
         });
     }
 
@@ -258,23 +428,32 @@ PROMPT;
 
     // ─── OpenAI (Responses API, with web search) ─────────────────────────────
 
-    private function callOpenAi(string $system, string $user, array $schema): array
+    /** @param string $kind 'full' (web research) | 'technical' (our data only, no tools) */
+    private function callOpenAi(string $system, string $user, array $schema, string $kind = 'full'): array
     {
-        $key = config('services.openai.api_key');
+        $key  = config('services.openai.api_key');
+        $full = $kind === 'full';
+        $model  = $full ? self::fullModel() : (string) config('services.openai.tech_model');
+        $effort = $full ? config('services.openai.review_effort') : config('services.openai.tech_effort');
+
         $payload = [
-            'model' => config('services.openai.model'),
+            'model' => $model,
             'instructions' => $system,
             'input' => $user,
-            'tools' => [['type' => 'web_search']],
-            'text' => ['format' => ['type' => 'json_schema', 'name' => 'company_review', 'strict' => true, 'schema' => $schema]],
-            'max_output_tokens' => 40000,
+            'text' => ['format' => ['type' => 'json_schema', 'name' => $full ? 'company_review' : 'technical_refresh', 'strict' => true, 'schema' => $schema]],
+            'max_output_tokens' => $full ? 40000 : 12000,
         ];
-        if ($effort = config('services.openai.reasoning_effort')) {
+        if ($full) {
+            $payload['tools'] = [['type' => 'web_search', 'search_context_size' => (string) (config('services.openai.review_search_context') ?: 'low')]];
+            if ($cap = (int) config('services.openai.review_max_searches')) $payload['max_tool_calls'] = $cap;
+        }
+        // only reasoning models accept this (gpt-5.x, o-series); an empty setting leaves it out
+        if ($effort && preg_match('/^(gpt-5|o\d)/', $model)) {
             $payload['reasoning'] = ['effort' => $effort];
         }
 
         try {
-            $response = Http::withToken($key)->timeout(900)->acceptJson()->post('https://api.openai.com/v1/responses', $payload);
+            $response = Http::withToken($key)->timeout($full ? 900 : 300)->acceptJson()->post('https://api.openai.com/v1/responses', $payload);
         } catch (\Throwable $e) {
             throw new \RuntimeException('Could not reach OpenAI: ' . $e->getMessage());
         }
@@ -287,18 +466,19 @@ PROMPT;
                 $status === 401 => 'OpenAI rejected the API key — check OPENAI_API_KEY',
                 $code === 'insufficient_quota' => 'OpenAI says the account is out of credit or over its quota — check billing',
                 $status === 429 => 'OpenAI rate limit reached — wait a minute and try again',
-                $status === 404 => 'OpenAI does not know the model "' . $payload['model'] . '" for this key — set OPENAI_MODEL to one you can use',
+                $status === 404 => 'OpenAI does not know the model "' . $payload['model'] . '" for this key — set ' . ($full ? 'OPENAI_REVIEW_MODEL / OPENAI_MODEL' : 'OPENAI_TECH_MODEL') . ' to one you can use',
                 $status >= 500  => 'OpenAI is having trouble right now — try again shortly',
                 default         => 'OpenAI request failed (' . $status . ')' . ($detail !== '' ? ': ' . $detail : ''),
             });
         }
 
         if ($response->json('status') === 'incomplete') {
-            throw new \RuntimeException('OpenAI ran out of room before finishing the report — try again');
+            throw new \RuntimeException('OpenAI ran out of room before finishing' . ($full ? ' the report' : '') . ' — try again');
         }
 
-        $text = '';
+        $text = ''; $searches = 0;
         foreach ((array) $response->json('output', []) as $item) {
+            if (($item['type'] ?? '') === 'web_search_call') $searches++;
             if (($item['type'] ?? '') !== 'message') continue;
             foreach ((array) ($item['content'] ?? []) as $part) {
                 if (($part['type'] ?? '') === 'refusal') throw new \RuntimeException('OpenAI declined to answer this request');
@@ -306,11 +486,13 @@ PROMPT;
             }
         }
 
+        $in = (int) $response->json('usage.input_tokens', 0);
+        $out = (int) $response->json('usage.output_tokens', 0);
+        $used = (string) ($response->json('model') ?? $payload['model']);
+
         return [
-            'text' => $text,
-            'input_tokens' => (int) $response->json('usage.input_tokens', 0),
-            'output_tokens' => (int) $response->json('usage.output_tokens', 0),
-            'model' => (string) ($response->json('model') ?? $payload['model']),
+            'text' => $text, 'input_tokens' => $in, 'output_tokens' => $out, 'model' => $used, 'search_calls' => $searches,
+            'cost_usd' => self::cost($used, $in, (int) $response->json('usage.input_tokens_details.cached_tokens', 0), $out, $searches),
         ];
     }
 }

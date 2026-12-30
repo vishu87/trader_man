@@ -1522,3 +1522,4 @@ tr.trade-detail-row > td { background: #F8FAFC; padding-top: 10px; padding-botto
     b { font-family: 'IBM Plex Mono', monospace; &.chip-green { color: #1a7f4b; } &.chip-amber { color: #b7791f; } &.chip-red { color: #b42318; } &.chip-neutral { color: #6b7686; } }
 }
 .cd-hist { display: flex; gap: 12px; font-size: 12.5px; padding: 3px 0; }
+.cd-paste { border: 1px dashed #c9d3e0; border-radius: 6px; padding: 10px; margin-bottom: 10px; background: #fafbfd; textarea { font-size: 12px; } }
