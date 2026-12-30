@@ -29,3 +29,8 @@ Schedule::command('live:tick')->weekdays()->everyMinute()->between('9:10', '15:4
 // Recently LISTED IPOs from Screener (newest 2 pages) into the IPO watchlist, after the candle sync. Upcoming IPOs wait until they list;
 // the candle sync then sets each one's listing date from its first candle.
 Schedule::command('ipos:fetch')->dailyAt('18:30')->withoutOverlapping();
+
+// AI technical review (rating out of 10, from our own candles / ChartInk signals / Fibs) of every company with the eye toggle on: weekly, Saturday
+// morning, after Friday's candle sync. Only companies whose last technical review is over 7 days old; a few cents each. The FINANCIAL review is manual
+// (popup) and is not scheduled. Needs OPENAI_API_KEY and the scheduler cron.
+Schedule::command('companies:review')->weeklyOn(6, '10:00')->withoutOverlapping();

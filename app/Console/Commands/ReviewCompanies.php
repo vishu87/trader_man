@@ -32,7 +32,9 @@ class ReviewCompanies extends Command
     public static function due(string $mode = 'technical', int $days = 7, int $months = 3, int $limit = 0)
     {
         $col   = $mode === 'financial' ? 'ai_financial_reviewed_at' : 'ai_tech_reviewed_at';
-        $stale = $mode === 'financial' ? now()->subMonths(max(1, $months)) : now()->subDays(max(1, $days));
+        // By calendar DATE, not by clock time: reviewed today -> never again today; reviewed on the same weekday last week -> due now (a plain
+        // "older than 7 x 24h" would skip a company reviewed a few minutes after this weekly run for a whole extra week).
+        $stale = $mode === 'financial' ? today()->subMonths(max(1, $months))->addDay() : today()->subDays(max(1, $days) - 1);
 
         $q = Company::where('ai_track', 1)->where(fn ($w) => $w->whereNull($col)->orWhere($col, '<', $stale))
             ->orderByRaw("{$col} IS NOT NULL")->orderBy($col)->orderBy('id');
