@@ -44,6 +44,7 @@ Route::prefix('/companies')->group(function () {
     Route::post('/review-status', [CompaniesController::class, 'reviewStatus']);
     Route::post('/review-prompt', [CompaniesController::class, 'reviewPrompt']);
     Route::post('/review-import', [CompaniesController::class, 'reviewImport']);
+    Route::post('/track',         [CompaniesController::class, 'track']);
 });
 
 Route::prefix('/watchlist')->group(function () {

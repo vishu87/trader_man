@@ -83,7 +83,7 @@ class TradesController extends Controller
             $mark = TradeLedger::mark($led, $price);
 
             return [
-                'id' => $t->id, 'exchange' => $t->exchange, 'symbol' => $t->symbol, 'com_id' => $t->com_id, 'bucket_id' => (int) $t->bucket_id, 'notes' => $t->notes,
+                'id' => $t->id, 'exchange' => $t->exchange, 'symbol' => $t->symbol, 'com_id' => $t->com_id, 'ai_track' => (int) ($t->company->ai_track ?? 0), 'bucket_id' => (int) $t->bucket_id, 'notes' => $t->notes,
                 'qty' => $led['qty'], 'avg_price' => $led['avg_price'], 'invested' => $led['invested'],
                 'bought_qty' => $led['bought_qty'], 'bought_value' => $led['bought_value'], 'sold_qty' => $led['sold_qty'], 'sold_value' => $led['sold_value'],
                 'realised' => $led['realised'], 'realised_gross' => $led['realised_gross'], 'charges' => $led['charges'],

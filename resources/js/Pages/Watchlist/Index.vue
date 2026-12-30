@@ -570,6 +570,7 @@ const kiteChartUrl = (i) => `https://kite.zerodha.com/markets/ext/chart/web/ciq/
                                 </td>
                                 <td class="text-end text-nowrap">
                                     <button class="tbl-icon-btn me-1" :class="{ 'has-comment': i.comment }" :title="i.comment ? 'Edit the comment' : 'Add a comment'" @click="editComment(i)"><i class="bi" :class="i.comment ? 'bi-chat-left-text-fill' : 'bi-chat-left-text'"></i></button>
+                                    <TrackToggle class="me-1" :com-id="i.com_id" v-model="i.ai_track" />
                                     <button class="tbl-icon-btn me-1" title="Open charts — weekly + monthly" @click="openChart(i)"><i class="bi bi-bar-chart-line"></i></button>
                                     <a v-if="i.instrument_token" class="tbl-icon-btn me-1" :href="kiteChartUrl(i)" target="_blank" rel="noopener" title="Open chart on Kite">
                                         <i class="bi bi-graph-up"></i>

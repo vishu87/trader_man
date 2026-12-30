@@ -2558,3 +2558,46 @@ tr.trade-detail-row > td {
 .cd-paste textarea {
   font-size: 12px;
 }
+
+.track-toggle.track-on {
+  color: #0e7c7b;
+  background: #e3f4f3;
+  border-color: #b9e1df;
+}
+
+.rating-graph {
+  width: 100%;
+  max-width: 560px;
+  height: auto;
+  display: block;
+}
+
+.cd-block {
+  border: 1px solid #dfe5ee;
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin-top: 14px;
+}
+
+.cd-block-h {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 8px;
+}
+.cd-block-h h4 {
+  font-size: 14px;
+  font-weight: 600;
+  margin: 0;
+  color: #14284b;
+}
+.cd-block-h .cd-rating-v {
+  font-size: 20px;
+}
+
+.track-toggle.track-wide {
+  width: auto;
+  padding: 0 10px;
+  white-space: nowrap;
+}

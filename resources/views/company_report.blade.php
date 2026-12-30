@@ -1,6 +1,9 @@
 <?php
-$fin  = $r->financial_rating;  $tech = $r->technical_rating;  $ov = $r->overall_rating;
+$isTech = ($r->kind ?? '') === 'technical';
+// the tiles show the company's CURRENT ratings (latest financial + latest technical); the report below is the one chosen
+$fin  = $c->financial_rating;  $tech = $c->technical_rating;  $ov = $c->overall_rating;
 $band = \App\Services\CompanyReviewer::band($ov !== null ? (float) $ov : null);
+$own  = $isTech ? $r->technical_rating : $r->financial_rating;
 $nm   = $c->name ?: $c->symbol;
 $scoreRow = function ($rows, $defs) { $m = []; foreach ((array) $rows as $x) $m[$x['key'] ?? ''] = $x; return $m; };
 $finScores  = $scoreRow($rep['financial_scores'] ?? [], $FIN);
@@ -12,7 +15,7 @@ $chip = fn ($v) => $v === null ? 'n/a' : number_format((float) $v, 1);
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>{{ $nm }} — AI research report</title>
+<title>{{ $nm }} — AI {{ $isTech ? 'technical' : 'financial' }} review</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <style>
   :root { --navy:#14284B; --teal:#0E7C7B; --line:#D5DCE6; --soft:#F3F6FA; --ink:#1B2433; }
@@ -52,15 +55,15 @@ $chip = fn ($v) => $v === null ? 'n/a' : number_format((float) $v, 1);
   <div class="sub">
     {{ $c->exchange }}:{{ $c->symbol }}@if($c->isin) · {{ $c->isin }}@endif
     @if($c->sector) · {{ $c->sector }}@endif @if($c->industry) / {{ $c->industry }}@endif
-    <br>AI research report · generated {{ substr((string) $r->created_at, 0, 16) }}@if($r->model) · {{ $r->model }}@endif @if(($r->kind ?? 'full') === 'technical') · technical refresh (fundamentals from the last full review)@endif @if($r->cost_usd !== null) · est. cost ${{ number_format((float) $r->cost_usd, 2) }}@endif · data confidence: <b>{{ $r->data_confidence ?: 'n/a' }}</b>
+    <br>AI {{ $isTech ? 'technical' : 'financial' }} review · generated {{ substr((string) $r->created_at, 0, 16) }}@if($r->model) · {{ $r->model }}@endif @if($r->cost_usd !== null) · est. cost ${{ number_format((float) $r->cost_usd, 2) }}@endif @if(!$isTech) · data confidence: <b>{{ $r->data_confidence ?: 'n/a' }}</b>@endif
   </div>
 
   <div class="ratings">
-    <div class="rating"><div class="l">Financial rating</div><div class="v">{{ $chip($fin) }}<span style="font-size:14px;color:#5B6678"> / 10</span></div></div>
-    <div class="rating"><div class="l">Technical rating</div><div class="v">{{ $chip($tech) }}<span style="font-size:14px;color:#5B6678"> / 10</span></div></div>
+    <div class="rating"><div class="l">Financial rating (latest)</div><div class="v">{{ $chip($fin) }}<span style="font-size:14px;color:#5B6678"> / 10</span></div></div>
+    <div class="rating"><div class="l">Technical rating (latest)</div><div class="v">{{ $chip($tech) }}<span style="font-size:14px;color:#5B6678"> / 10</span></div></div>
     <div class="rating overall"><div class="l">Overall (70% financial + 30% technical)</div><div class="v">{{ $chip($ov) }}<span style="font-size:14px;color:#5B6678"> / 10</span></div><div>{{ $band }}</div></div>
   </div>
-  @if($r->verdict)<p>Final assessment: <span class="tag">{{ $r->verdict }}</span></p>@endif
+  <p>This report: <b>{{ $isTech ? 'technical' : 'financial' }} rating {{ $chip($own) }} / 10</b>@if($r->verdict && !$isTech) · final assessment: <span class="tag">{{ $r->verdict }}</span>@endif</p>
 
   @if(!empty($rep['company']['business_summary']))<p>{{ $rep['company']['business_summary'] }}</p>@endif
 
@@ -68,15 +71,19 @@ $chip = fn ($v) => $v === null ? 'n/a' : number_format((float) $v, 1);
   <h2>Scorecard</h2>
   <table>
     <tbody>
-      @foreach([['Business quality','business_quality'],['Financial risk','financial_risk'],['Valuation status','valuation_status'],['Technical trend','technical_trend'],['Fair value','fair_value'],['Accumulation zone','accumulation_zone'],['Breakout entry','breakout_entry'],['Invalidation','invalidation'],['Horizon','horizon']] as [$label, $k])
-        <tr><td style="width:30%"><b>{{ $label }}</b></td><td>{{ $sc[$k] ?? 'n/a' }}</td></tr>
+      @foreach([['Business quality','business_quality'],['Financial risk','financial_risk'],['Valuation status','valuation_status'],['Fair value','fair_value'],['Horizon','horizon'],['Technical trend','technical_trend'],['Accumulation zone','accumulation_zone'],['Breakout entry','breakout_entry'],['Invalidation','invalidation']] as [$label, $k])
+        @if(!empty($sc[$k]))<tr><td style="width:30%"><b>{{ $label }}</b></td><td>{{ $sc[$k] }}</td></tr>@endif
       @endforeach
     </tbody>
   </table>
+  @if(!empty($rep['summary']))@foreach($rep['summary'] as $p)<p>{{ $p }}</p>@endforeach @endif
+  @if(!empty($rep['bullets']))<ul>@foreach($rep['bullets'] as $b)<li>{{ $b }}</li>@endforeach</ul>@endif
+  @if(!empty($sc['positives']) || !empty($sc['concerns']))
   <div class="two">
     <div><h3>Top positives</h3><ul>@foreach(($sc['positives'] ?? []) as $x)<li>{{ $x }}</li>@endforeach</ul></div>
     <div><h3>Main concerns</h3><ul>@foreach(($sc['concerns'] ?? []) as $x)<li>{{ $x }}</li>@endforeach</ul></div>
   </div>
+  @endif
   @if(!empty($sc['monitor']))<h3>Things to monitor</h3><ul>@foreach($sc['monitor'] as $x)<li>{{ $x }}</li>@endforeach</ul>@endif
   @endif
 
@@ -93,6 +100,7 @@ $chip = fn ($v) => $v === null ? 'n/a' : number_format((float) $v, 1);
     @endforeach
   @endforeach
 
+  @if(!$isTech && !empty($finScores))
   <h2>Financial rating — parameter scores</h2>
   <table>
     <thead><tr><th>Parameter</th><th>Weight</th><th>Score</th><th>Rationale</th></tr></thead>
@@ -100,10 +108,12 @@ $chip = fn ($v) => $v === null ? 'n/a' : number_format((float) $v, 1);
       @foreach($FIN as $k => [$label, $w])
         <tr><td>{{ $label }}</td><td>{{ $w }}%</td><td>{{ isset($finScores[$k]) ? $chip($finScores[$k]['score']) : 'n/a' }}</td><td>{{ $finScores[$k]['rationale'] ?? '' }}</td></tr>
       @endforeach
-      <tr><td><b>Financial rating</b></td><td>100%</td><td><b>{{ $chip($fin) }}</b></td><td></td></tr>
+      <tr><td><b>Financial rating</b></td><td>100%</td><td><b>{{ $chip($r->financial_rating) }}</b></td><td></td></tr>
     </tbody>
   </table>
+  @endif
 
+  @if(!empty($techScores))
   <h2>Technical rating — parameter scores</h2>
   <table>
     <thead><tr><th>Parameter</th><th>Weight</th><th>Score</th><th>Rationale</th></tr></thead>
@@ -111,9 +121,10 @@ $chip = fn ($v) => $v === null ? 'n/a' : number_format((float) $v, 1);
       @foreach($TECH as $k => [$label, $w])
         <tr><td>{{ $label }}</td><td>{{ $w }}%</td><td>{{ isset($techScores[$k]) ? $chip($techScores[$k]['score']) : 'n/a' }}</td><td>{{ $techScores[$k]['rationale'] ?? '' }}</td></tr>
       @endforeach
-      <tr><td><b>Technical rating</b></td><td>100%</td><td><b>{{ $chip($tech) }}</b></td><td></td></tr>
+      <tr><td><b>Technical rating</b></td><td>100%</td><td><b>{{ $chip($r->technical_rating) }}</b></td><td></td></tr>
     </tbody>
   </table>
+  @endif
 
   @if(!empty($rep['risks']))
   <h2>Risks</h2>
@@ -142,7 +153,7 @@ $chip = fn ($v) => $v === null ? 'n/a' : number_format((float) $v, 1);
   <ul class="src">@foreach($rep['sources'] as $s)<li>{{ $s['title'] }} — @if(preg_match('#^https?://#i', $s['url']))<a href="{{ $s['url'] }}" target="_blank" rel="noopener noreferrer">{{ $s['url'] }}</a>@else{{ $s['url'] }}@endif</li>@endforeach</ul>
   @endif
 
-  <div class="note">AI-generated research for personal use, not investment advice. Fundamentals were gathered from the web by the model and may contain errors; items it could not verify are marked “unverified”. Technical analysis uses this system's own stored candles, ChartInk signals and Fibonacci levels. Ratings are computed from the parameter scores using fixed weights.</div>
+  <div class="note">AI-generated research for personal use, not investment advice. Fundamentals were gathered from the web by the model and may contain errors; items it could not verify are marked “unverified”. Technical reviews use this system's own stored candles, ChartInk signals and Fibonacci levels. Ratings are computed from the parameter scores using fixed weights.</div>
 </div>
 </body>
 </html>

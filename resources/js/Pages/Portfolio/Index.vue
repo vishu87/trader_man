@@ -559,6 +559,7 @@ function onUploaded(s) {
                                     <span v-else class="text-muted" title="Never opened in the chart popup">—</span>
                                 </td>
                                 <td class="text-end">
+                                    <TrackToggle class="me-1" :com-id="h.com_id" v-model="h.ai_track" />
                                     <button class="tbl-icon-btn me-1" title="Open charts — weekly + monthly" @click="openChart(h)"><i class="bi bi-bar-chart-line"></i></button>
                                     <a
                                         v-if="h.instrument_token" :href="chartUrl(h)" target="_blank" rel="noopener"

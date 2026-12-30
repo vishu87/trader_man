@@ -35,7 +35,9 @@ class CompaniesController extends Controller
             'sector' => $c->sector, 'industry' => $c->industry,
             'financial_rating' => $c->financial_rating !== null ? (float) $c->financial_rating : null, 'technical_rating' => $c->technical_rating !== null ? (float) $c->technical_rating : null,
             'overall_rating' => $c->overall_rating !== null ? (float) $c->overall_rating : null, 'ai_verdict' => $c->ai_verdict, 'ai_reviewed_at' => $c->ai_reviewed_at ? substr((string) $c->ai_reviewed_at, 0, 16) : null,
-            'ai_full_reviewed_at' => $c->ai_full_reviewed_at ? substr((string) $c->ai_full_reviewed_at, 0, 16) : null,
+            'ai_financial_reviewed_at' => $c->ai_financial_reviewed_at ? substr((string) $c->ai_financial_reviewed_at, 0, 16) : null,
+            'ai_tech_reviewed_at' => $c->ai_tech_reviewed_at ? substr((string) $c->ai_tech_reviewed_at, 0, 16) : null,
+            'ai_track' => (int) $c->ai_track,
             'listing_date' => $c->listing_date ? substr((string) $c->listing_date, 0, 10) : null,
             'instrument_token' => $c->instrument_token ? (int) $c->instrument_token : null,
             'yellow_weekly' => (int) $c->yellow_weekly, 'yellow_monthly' => (int) $c->yellow_monthly,
@@ -51,7 +53,7 @@ class CompaniesController extends Controller
 
         $validator = Validator::make($request->all(), [
             'search' => 'nullable|string|max:80', 'exchange' => 'nullable|in:NSE,BSE', 'missing' => 'nullable|in:name,token,isin,listing_date',
-            'page' => 'nullable|integer|min:1', 'sort' => 'nullable|in:symbol,name,listing_date,id,overall_rating,ai_reviewed_at,sector', 'dir' => 'nullable|in:asc,desc',
+            'track' => 'nullable|in:on,off', 'page' => 'nullable|integer|min:1', 'sort' => 'nullable|in:symbol,name,listing_date,id,overall_rating,ai_reviewed_at,sector', 'dir' => 'nullable|in:asc,desc',
         ]);
         if (!$validator->passes()) return $this->fail($validator->errors()->first());
 
@@ -61,6 +63,7 @@ class CompaniesController extends Controller
             $q->where(fn ($w) => $w->where('c.symbol', 'like', $like)->orWhere('c.zerodha_symbol', 'like', $like)->orWhere('c.name', 'like', $like)->orWhere('c.isin', 'like', $like));
         }
         if ($request->filled('exchange')) $q->where('c.exchange', $request->exchange);
+        if ($request->filled('track')) $q->where('c.ai_track', $request->track === 'on' ? 1 : 0);
         if ($m = $request->missing) {
             $col = ['name' => 'name', 'token' => 'instrument_token', 'isin' => 'isin', 'listing_date' => 'listing_date'][$m];
             $q->whereNull("c.$col");
@@ -161,6 +164,7 @@ class CompaniesController extends Controller
             'overall_rating' => $r->overall_rating !== null ? (float) $r->overall_rating : null, 'band' => CompanyReviewer::band($r->overall_rating !== null ? (float) $r->overall_rating : null),
             'verdict' => $r->verdict, 'data_confidence' => $r->data_confidence,
             'scorecard' => $sc, 'summary' => $rep['company']['business_summary'] ?? null,
+            'tech_summary' => is_array($rep['summary'] ?? null) ? $rep['summary'] : [], 'tech_bullets' => is_array($rep['bullets'] ?? null) ? $rep['bullets'] : [],
             'financial_scores' => $rep['financial_scores'] ?? [], 'technical_scores' => $rep['technical_scores'] ?? [],
         ];
     }
@@ -173,13 +177,19 @@ class CompaniesController extends Controller
         if (!$c) return $this->fail('That company is not in the list');
 
         $buckets = DB::table('trades as t')->join('trade_buckets as b', 'b.id', '=', 't.bucket_id')->where('t.com_id', $c->id)->pluck('b.name')->all();
-        $latest  = DB::table('company_reviews')->where('com_id', $c->id)->orderByDesc('id')->first();
-        $history = DB::table('company_reviews')->where('com_id', $c->id)->orderByDesc('id')->limit(10)
-            ->get(['id', 'created_at', 'financial_rating', 'technical_rating', 'overall_rating', 'verdict', 'model', 'kind', 'cost_usd'])
-            ->map(fn ($h) => ['id' => $h->id, 'created_at' => substr((string) $h->created_at, 0, 16), 'financial_rating' => $h->financial_rating, 'technical_rating' => $h->technical_rating, 'overall_rating' => $h->overall_rating, 'verdict' => $h->verdict, 'model' => $h->model, 'kind' => $h->kind, 'cost_usd' => $h->cost_usd !== null ? (float) $h->cost_usd : null])->values();
+        // 'full' rows are from before the two reviews were split: they hold both a financial and a technical rating
+        $fin  = DB::table('company_reviews')->where('com_id', $c->id)->whereIn('kind', ['financial', 'full'])->orderByDesc('id')->first();
+        $tech = DB::table('company_reviews')->where('com_id', $c->id)->whereNotNull('technical_rating')->orderByDesc('id')->first();
+        $row  = fn ($h) => ['id' => $h->id, 'created_at' => substr((string) $h->created_at, 0, 16), 'rating' => $h->{$h->kind === 'technical' ? 'technical_rating' : 'financial_rating'}, 'verdict' => $h->verdict, 'model' => $h->model, 'kind' => $h->kind, 'cost_usd' => $h->cost_usd !== null ? (float) $h->cost_usd : null];
+        $finHistory = DB::table('company_reviews')->where('com_id', $c->id)->whereIn('kind', ['financial', 'full'])->orderByDesc('id')->limit(10)->get()->map($row)->values();
+        // every technical rating over time, oldest first, for the graph
+        $techSeries = DB::table('company_reviews')->where('com_id', $c->id)->whereNotNull('technical_rating')->orderByDesc('id')->limit(60)->get(['id', 'created_at', 'technical_rating', 'model'])
+            ->reverse()->map(fn ($h) => ['id' => $h->id, 'date' => substr((string) $h->created_at, 0, 16), 'rating' => (float) $h->technical_rating, 'model' => $h->model])->values();
 
-        $state = Cache::get(ReviewCompanies::statusKey($c->id));
-        if ($state && ($state['state'] ?? '') === 'running' && time() - (int) ($state['started'] ?? 0) > 1800) $state = null;   // a run that died
+        $state = fn ($mode) => (function () use ($c, $mode) {
+            $st = Cache::get(ReviewCompanies::statusKey($c->id, $mode));
+            return ($st && ($st['state'] ?? '') === 'running' && time() - (int) ($st['started'] ?? 0) > 1800) ? null : $st;   // a run that died
+        })();
 
         return Response::json([
             'success' => true,
@@ -190,9 +200,11 @@ class CompaniesController extends Controller
                 'signals' => DB::table('live_signals')->where('com_id', $c->id)->count(),
                 'candles' => DB::table('stock_candles')->where('com_id', $c->id)->where('timeframe', 'daily')->count(),
             ],
-            'review' => $latest ? self::reviewSummary($latest) : null,
-            'history' => $history,
-            'state' => $state,
+            'financial' => $fin ? self::reviewSummary($fin) : null,
+            'technical' => $tech ? self::reviewSummary($tech) : null,
+            'financial_history' => $finHistory,
+            'tech_series' => $techSeries,
+            'states' => ['financial' => $state('financial'), 'technical' => $state('technical')],
             'ai' => ['key_set' => CompanyReviewer::keySet(), 'model' => CompanyReviewer::fullModel(), 'tech_model' => (string) config('services.openai.tech_model')],
         ], 200);
     }
@@ -204,17 +216,17 @@ class CompaniesController extends Controller
 
         $c = $this->find($request);
         if (!$c) return $this->fail('That company is not in the list');
-        $mode = $request->input('mode') === 'technical' ? 'technical' : 'full';
-        if ($mode === 'technical' && $c->financial_rating === null) return $this->fail('There is no full review yet — run a full review first');
+        $mode = $request->input('mode') === 'technical' ? 'technical' : 'financial';
         if (!CompanyReviewer::keySet()) return $this->fail('OPENAI_API_KEY is not set. Add it to .env (and save the file); if the config is cached run `php artisan config:clear`.');
 
-        $state = Cache::get(ReviewCompanies::statusKey($c->id));
+        $key   = ReviewCompanies::statusKey($c->id, $mode);
+        $state = Cache::get($key);
         if ($state && ($state['state'] ?? '') === 'running' && time() - (int) ($state['started'] ?? 0) < 1800) {
             return Response::json(['success' => true, 'message' => 'A review is already running', 'state' => $state], 200);
         }
 
         $state = ['state' => 'running', 'started' => time()];
-        Cache::put(ReviewCompanies::statusKey($c->id), $state, 3600);
+        Cache::put($key, $state, 3600);
 
         $log = storage_path('logs/company_review.log');
         $cmd = escapeshellarg(HistoryFetcher::phpBin()) . ' ' . escapeshellarg(base_path('artisan')) . ' companies:review --com=' . (int) $c->id . ' --mode=' . $mode . ' >> ' . escapeshellarg($log) . ' 2>&1';
@@ -231,7 +243,7 @@ class CompaniesController extends Controller
         $c = $this->find($request);
         if (!$c) return $this->fail('That company is not in the list');
 
-        return Response::json(['success' => true, 'prompt' => (new CompanyReviewer())->manualPrompt($c)], 200);
+        return Response::json(['success' => true, 'prompt' => (new CompanyReviewer())->manualPrompt($c, $request->input('mode') === 'technical' ? 'technical' : 'financial')], 200);
     }
 
     /** Save an answer pasted back from ChatGPT / Claude. */
@@ -246,7 +258,7 @@ class CompaniesController extends Controller
         if (!$c) return $this->fail('That company is not in the list');
 
         try {
-            $r = (new CompanyReviewer())->import($c, (string) $request->text, $request->source);
+            $r = (new CompanyReviewer())->import($c, (string) $request->text, $request->source, $request->input('mode') === 'technical' ? 'technical' : 'financial');
         } catch (\RuntimeException $e) {
             return $this->fail($e->getMessage());
         }
@@ -260,11 +272,27 @@ class CompaniesController extends Controller
 
         $c = $this->find($request);
         if (!$c) return $this->fail('That company is not in the list');
-        $state = Cache::get(ReviewCompanies::statusKey($c->id));
+        $state = Cache::get(ReviewCompanies::statusKey($c->id, $request->input('mode') === 'technical' ? 'technical' : 'financial'));
         if ($state && ($state['state'] ?? '') === 'running' && time() - (int) ($state['started'] ?? 0) > 1800) {
             $state = ['state' => 'error', 'message' => 'The review did not finish — try again'];
         }
         return Response::json(['success' => true, 'state' => $state], 200);
+    }
+
+    /** Switch the weekly AI technical review on / off for a company. */
+    public function track(Request $request)
+    {
+        User::AuthenticateUser($request->header('apiToken'));
+
+        $validator = Validator::make($request->all(), ['com_id' => 'required|integer', 'track' => 'required|boolean']);
+        if (!$validator->passes()) return $this->fail($validator->errors()->first());
+        $c = Company::find((int) $request->com_id);
+        if (!$c) return $this->fail('That company is not in the list');
+
+        DB::table('companies')->where('id', $c->id)->update(['ai_track' => $request->boolean('track') ? 1 : 0]);
+        Company::flushCache();
+
+        return Response::json(['success' => true, 'message' => $request->boolean('track') ? "{$c->symbol}: weekly technical review is on" : "{$c->symbol}: weekly technical review is off", 'ai_track' => $request->boolean('track') ? 1 : 0], 200);
     }
 
     /** The printable report page (the latest review, or ?review=ID). */
@@ -272,8 +300,14 @@ class CompaniesController extends Controller
     {
         $c = Company::findOrFail($id);
         $q = DB::table('company_reviews')->where('com_id', $c->id);
-        $r = $request->filled('review') ? $q->where('id', (int) $request->review)->first() : $q->orderByDesc('id')->first();
-        abort_if(!$r, 404, 'No AI review yet for this company');
+        if ($request->filled('review')) {
+            $r = $q->where('id', (int) $request->review)->first();
+        } elseif ($request->input('kind') === 'technical') {
+            $r = $q->whereNotNull('technical_rating')->orderByDesc('id')->first();
+        } else {
+            $r = $q->whereIn('kind', ['financial', 'full'])->orderByDesc('id')->first();
+        }
+        abort_if(!$r, 404, 'No AI review of this kind yet for this company');
 
         return view('company_report', ['c' => $c, 'r' => $r, 'rep' => json_decode((string) $r->report, true) ?: [], 'FIN' => CompanyReviewer::FINANCIAL, 'TECH' => CompanyReviewer::TECHNICAL]);
     }

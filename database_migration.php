@@ -748,3 +748,14 @@ ALTER TABLE `company_reviews` ADD `kind` VARCHAR(10) NOT NULL DEFAULT 'full' AFT
   ADD `search_calls` SMALLINT UNSIGNED NOT NULL DEFAULT 0, ADD `cost_usd` DECIMAL(8,4) NULL;        -- estimated, from tokens + web searches
 ALTER TABLE `companies` ADD `ai_full_reviewed_at` DATETIME NULL AFTER `ai_reviewed_at`;           -- ai_reviewed_at = last review of either kind
 UPDATE `companies` SET `ai_full_reviewed_at` = `ai_reviewed_at` WHERE `ai_reviewed_at` IS NOT NULL;
+
+-- ─── Financial and technical AI reviews tracked separately; weekly tracking flag ─────────────
+-- migrations: 2026_12_31_000006_company_review_tracking.php
+-- ai_financial_reviewed_at (renamed from ai_full_reviewed_at) / ai_tech_reviewed_at = last review of each kind; ai_reviewed_at = last of either.
+-- ai_track = 1: php artisan companies:review (technical, weekly) includes the company. Set from the eye toggle in the rows / popup.
+-- company_reviews.kind is now 'financial' | 'technical' ('full' = older rows that hold both ratings).
+ALTER TABLE `companies` CHANGE `ai_full_reviewed_at` `ai_financial_reviewed_at` DATETIME NULL,
+  ADD `ai_tech_reviewed_at` DATETIME NULL AFTER `ai_financial_reviewed_at`,
+  ADD `ai_track` TINYINT(1) NOT NULL DEFAULT 0, ADD INDEX (`ai_track`);
+UPDATE `companies` SET `ai_tech_reviewed_at` = `ai_financial_reviewed_at` WHERE `technical_rating` IS NOT NULL AND `ai_financial_reviewed_at` IS NOT NULL;
+UPDATE `companies` SET `ai_track` = 1 WHERE `id` IN (SELECT `com_id` FROM `trades`);

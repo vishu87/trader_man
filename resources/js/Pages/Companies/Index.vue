@@ -16,6 +16,7 @@ const perPage   = ref(50);
 const search   = ref('');
 const exchange = ref('');
 const missing  = ref('');
+const track    = ref('');
 const page     = ref(1);
 const sortBy   = ref('symbol');
 const sortDir  = ref('asc');
@@ -30,7 +31,7 @@ function fetchData() {
     const mine = ++reqId;
     loading.value = true;
     return DBService.postData('/api/companies/list', {
-        search: search.value, exchange: exchange.value, missing: missing.value, page: page.value, sort: sortBy.value, dir: sortDir.value,
+        search: search.value, exchange: exchange.value, missing: missing.value, track: track.value, page: page.value, sort: sortBy.value, dir: sortDir.value,
     }).then((data) => {
         if (mine !== reqId) return;
         loading.value = false;
@@ -67,7 +68,7 @@ const sortIcon = (col) => sortBy.value !== col ? 'bi-arrow-down-up' : (sortDir.v
 function openAdd()  { editing.value = null; showForm.value = true; }
 function openEdit(c) { editing.value = c; showForm.value = true; }
 
-const filtered = computed(() => !!(search.value || exchange.value || missing.value));
+const filtered = computed(() => !!(search.value || exchange.value || missing.value || track.value));
 const COLS = 12;
 </script>
 
@@ -94,6 +95,11 @@ const COLS = 12;
                     <option value="NSE">NSE</option>
                     <option value="BSE">BSE</option>
                 </select>
+ <select v-model="track" class="form-select form-select-sm zt-filter" title="Companies included in the weekly AI technical review" @change="refilter">
+                    <option value="">AI tracking: any</option>
+                    <option value="on">AI tracking: on</option>
+                    <option value="off">AI tracking: off</option>
+                </select>
                 <select v-model="missing" class="form-select form-select-sm zt-filter" @change="refilter">
                     <option value="">Any details</option>
                     <option value="name">Name missing</option>
@@ -118,7 +124,7 @@ const COLS = 12;
                             <th class="text-end">Token</th>
                             <th>Yellow W / M</th>
                             <th>Used in</th>
-                            <th style="width:50px"></th>
+                            <th style="width:90px"></th>
                         </tr>
                     </thead>
                     <tbody>
@@ -155,7 +161,7 @@ const COLS = 12;
                                 <span v-if="c.has_candles" class="status-chip chip-green" title="Candles are synced">Candles</span>
                                 <span v-if="!c.watchlists && !c.holdings && !c.trades && !c.has_candles" class="text-muted">—</span>
                             </td>
-                            <td class="text-end"><button class="tbl-icon-btn" title="Edit company" @click="openEdit(c)"><i class="bi bi-pencil"></i></button></td>
+                            <td class="text-end text-nowrap"><TrackToggle class="me-1" :com-id="c.id" v-model="c.ai_track" /><button class="tbl-icon-btn" title="Edit company" @click="openEdit(c)"><i class="bi bi-pencil"></i></button></td>
                         </tr></template>
                     </tbody>
                 </table>

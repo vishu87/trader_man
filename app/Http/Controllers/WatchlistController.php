@@ -90,6 +90,7 @@ class WatchlistController extends Controller
                 'watchlist_id'     => $i->watchlist_id,
                 'watchlist_name'   => $list_names[$i->watchlist_id] ?? '—',
                 'com_id'           => $co->id,
+                'ai_track'         => (int) $co->ai_track,
                 'symbol'           => $co->symbol,
                 'name'             => $co->name,                                    // set by the IPO job
                 'zerodha_symbol'   => $co->zerodha_symbol,

@@ -33,6 +33,7 @@ import PageHeader from '@/Components/Common/PageHeader.vue';
 import Aside from '@/Components/Common/Aside.vue';
 import FyYear from '@/Components/Common/FyYear.vue';
 import SymbolLink from '@/Components/Common/SymbolLink.vue';
+import TrackToggle from '@/Components/Common/TrackToggle.vue';
 import CompanyDetail from '@/Includes/Companies/CompanyDetail.vue';
 
 createInertiaApp({
@@ -72,6 +73,7 @@ createInertiaApp({
       .component('Aside', Aside)
       .component('FyYear', FyYear)
       .component('SymbolLink', SymbolLink)
+      .component('TrackToggle', TrackToggle)
       .mount(el);
   },
 });

@@ -74,6 +74,8 @@ return [
         'max_per_day' => (int) env('AI_MAX_ANALYSES_PER_DAY', env('ANTHROPIC_MAX_ANALYSES_PER_DAY', 60)),
         // company research reports (web search + long answer, so each costs far more than a chart analysis): refused past this many a day
         'max_reviews_per_day' => (int) env('AI_MAX_REVIEWS_PER_DAY', 30),
+        // technical reviews are cheap (own data, small model) and run for every tracked company each week
+        'max_tech_reviews_per_day' => (int) env('AI_MAX_TECH_REVIEWS_PER_DAY', 300),
     ],
 
     'openai' => [

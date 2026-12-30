@@ -325,6 +325,7 @@ const COLS = 11;
                                 <td class="text-end text-nowrap">
                                     <button class="tbl-icon-btn me-1" title="Record a buy" @click="openAction(t, 'buy')"><i class="bi bi-plus-lg"></i></button>
                                     <button class="tbl-icon-btn me-1" :disabled="!t.qty" :title="t.qty ? 'Record a sell' : 'Nothing held to sell'" @click="openAction(t, 'sell')"><i class="bi bi-dash-lg"></i></button>
+                                    <TrackToggle class="me-1" :com-id="t.com_id" v-model="t.ai_track" />
                                     <button class="tbl-icon-btn me-1" title="Open the charts" @click="openChart(t)"><i class="bi bi-bar-chart-line"></i></button>
                                     <select v-if="buckets.length > 1" class="form-select form-select-sm d-inline-block me-1" style="width:auto;max-width:120px" title="Move to another bucket" @change="moveTo(t, +$event.target.value); $event.target.value = ''">
                                         <option value="">Move…</option>
