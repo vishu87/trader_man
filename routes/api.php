@@ -97,6 +97,7 @@ Route::prefix('/trades')->group(function () {
     Route::post('/list',          [TradesController::class, 'list']);
     Route::post('/zerodha-orders', [TradesController::class, 'zerodhaOrders']);
     Route::post('/save',          [TradesController::class, 'save']);
+    Route::post('/buckets',       [TradesController::class, 'buckets']);
     Route::post('/move',          [TradesController::class, 'move']);
     Route::post('/bucket/save',   [TradesController::class, 'bucketSave']);
     Route::post('/bucket/delete', [TradesController::class, 'bucketDelete']);

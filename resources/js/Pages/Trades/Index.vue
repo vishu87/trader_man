@@ -161,7 +161,8 @@ function openChart(row) {
     showChartPopup.value = true;
 }
 
-const COLS = 11;
+const COLS = 12;
+const techTone = (v) => v >= 7 ? 'chip-green' : v >= 5 ? 'chip-amber' : 'chip-red';
 </script>
 
 <template>
@@ -251,6 +252,7 @@ const COLS = 11;
                         <tr>
                             <th style="width:34px"></th>
                             <th class="th-sort" :class="{ sorted: sortBy === 'symbol' }" style="min-width:140px" @click="sort('symbol')">Symbol <i class="bi" :class="sortIcon('symbol')"></i></th>
+                            <th class="th-sort text-center" :class="{ sorted: sortBy === 'technical_rating' }" title="Latest AI technical rating (out of 10)" @click="sort('technical_rating')">Tech <i class="bi" :class="sortIcon('technical_rating')"></i></th>
                             <th class="th-sort text-end" :class="{ sorted: sortBy === 'qty' }" title="Shares still held" @click="sort('qty')">Qty <i class="bi" :class="sortIcon('qty')"></i></th>
                             <th class="text-end" title="Average cost of the shares still held">Avg cost</th>
                             <th class="text-end">LTP</th>
@@ -286,6 +288,10 @@ const COLS = 11;
                                     <span v-if="tab === 'all'" class="status-chip chip-neutral ms-1" style="font-size:10px">{{ bucketName(t.bucket_id) }}</span>
                                     <div class="cell-secondary mono" :class="{ 'text-primary': t.exchange !== 'NSE' }">{{ t.exchange }}<template v-if="t.first_date"> · since {{ fmtDate(t.first_date) }}</template></div>
                                     <div v-if="t.notes" class="cell-secondary" style="white-space:normal;max-width:220px">{{ t.notes }}</div>
+                                </td>
+                                <td class="text-center">
+                                    <SymbolLink v-if="t.technical_rating !== null" :symbol="t.symbol" :exchange="t.exchange" :com-id="t.com_id" class="text-decoration-none"><span class="status-chip" :class="techTone(t.technical_rating)" :title="'Latest AI technical rating' + (t.tech_reviewed_at ? ' (' + fmtDate(t.tech_reviewed_at) + ')' : '')">{{ t.technical_rating.toFixed(1) }}</span></SymbolLink>
+                                    <span v-else class="text-muted" title="No AI technical review yet">—</span>
                                 </td>
                                 <td class="text-num">{{ t.qty ? fmtNum(t.qty) : '—' }}</td>
                                 <td class="text-num">{{ t.qty ? fmtPrice(t.avg_price) : '—' }}</td>

@@ -76,6 +76,8 @@ class PortfolioController extends Controller
                 'bucket_name'    => $bucket_names[$h->bucket_id] ?? '—',
                 'com_id'         => $h->com_id,
                 'ai_track'       => (int) $h->company->ai_track,
+                'technical_rating' => $h->company->technical_rating !== null ? (float) $h->company->technical_rating : null,
+                'tech_reviewed_at' => $h->company->ai_tech_reviewed_at ? substr((string) $h->company->ai_tech_reviewed_at, 0, 10) : null,
                 'symbol'         => $h->company->symbol,
                 'name'           => $h->company->name,
                 'zerodha_symbol' => $h->company->zerodha_symbol,

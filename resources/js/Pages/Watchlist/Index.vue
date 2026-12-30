@@ -8,6 +8,7 @@ import BulkAddAside from '@/Includes/Watchlist/BulkAddAside.vue';
 import RiskSettings from '@/Includes/Watchlist/RiskSettings.vue';
 import IpoUploadAside from '@/Includes/Watchlist/IpoUploadAside.vue';
 import ChartPopup from '@/Includes/Charts/ChartPopup.vue';
+import AddToBucketAside from '@/Includes/Trades/AddToBucketAside.vue';
 import StarRating from '@/Components/Common/StarRating.vue';
 import { decorate } from '@/Service/Utils/Watchlist.js';
 
@@ -305,6 +306,11 @@ function deleteItem(i) {
 const today          = ref('');      // the server's today, so "viewed today" agrees with the dates it sends
 const viewFilter     = ref('all');   // all | not_today | today
 const showChartPopup = ref(false);
+
+// shift to a trade bucket (a trade with no buys or sells)
+const bucketItem = ref(null);
+const showBucket = ref(false);
+function openBucket(i) { bucketItem.value = { com_id: i.com_id, symbol: i.symbol, exchange: i.exchange }; showBucket.value = true; }
 const popupItems     = ref([]);
 const popupStart     = ref(0);
 
@@ -570,6 +576,7 @@ const kiteChartUrl = (i) => `https://kite.zerodha.com/markets/ext/chart/web/ciq/
                                 </td>
                                 <td class="text-end text-nowrap">
                                     <button class="tbl-icon-btn me-1" :class="{ 'has-comment': i.comment }" :title="i.comment ? 'Edit the comment' : 'Add a comment'" @click="editComment(i)"><i class="bi" :class="i.comment ? 'bi-chat-left-text-fill' : 'bi-chat-left-text'"></i></button>
+                                    <button class="tbl-icon-btn me-1" title="Add to a trade bucket (no buy / sell yet)" @click="openBucket(i)"><i class="bi bi-folder-plus"></i></button>
                                     <TrackToggle class="me-1" :com-id="i.com_id" v-model="i.ai_track" />
                                     <button class="tbl-icon-btn me-1" title="Open charts — weekly + monthly" @click="openChart(i)"><i class="bi bi-bar-chart-line"></i></button>
                                     <a v-if="i.instrument_token" class="tbl-icon-btn me-1" :href="kiteChartUrl(i)" target="_blank" rel="noopener" title="Open chart on Kite">
@@ -589,6 +596,7 @@ const kiteChartUrl = (i) => `https://kite.zerodha.com/markets/ext/chart/web/ciq/
 
     <IpoUploadAside :show="showIpoUpload" :watchlist_id="activeList ? activeList.id : ''" @close="showIpoUpload = false" @uploaded="fetchData()" />
 
+    <AddToBucketAside :show="showBucket" :item="bucketItem" @close="showBucket = false" @saved="fetchData()" />
     <ChartPopup :show="showChartPopup" :items="popupItems" :start-index="popupStart" @close="showChartPopup = false" @viewed="onChartViewed" @followed="onChartFollowed" @rated="onChartRated" @commented="onChartCommented" />
 
     <RiskSettings :show="showRisk" :max-loss="maxLoss" @close="showRisk = false" @saved="(v) => maxLoss = v" />

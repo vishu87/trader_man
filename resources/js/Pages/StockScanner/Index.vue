@@ -4,6 +4,7 @@ import DBService from '@/Service/Utils/DBService.js';
 import { fmtPrice, fmtDate } from '@/Service/Utils/Format.js';
 import { useCandleSync } from '@/Service/Utils/CandleSync.js';
 import ChartPopup from '@/Includes/Charts/ChartPopup.vue';
+import AddToBucketAside from '@/Includes/Trades/AddToBucketAside.vue';
 import StarRating from '@/Components/Common/StarRating.vue';
 
 // Fixed, coded scanners run over our own watchlists, on the candles already stored (nothing is fetched while scanning).
@@ -90,6 +91,11 @@ function onChartRated({ exchange, symbol, rating }) {
 // ─── Chart popup ────
 
 const showChartPopup = ref(false);
+
+// shift to a trade bucket (a trade with no buys or sells)
+const bucketItem = ref(null);
+const showBucket = ref(false);
+function openBucket(r) { bucketItem.value = { symbol: r.symbol, exchange: r.exchange }; showBucket.value = true; }
 const popupItems = ref([]);
 const popupStart = ref(0);
 
@@ -238,7 +244,7 @@ const syncedText = computed(() => fresh.value && fresh.value.last_synced ? fmtDa
                                     <div v-if="r.price_date" class="cell-secondary">{{ fmtDate(r.price_date) }}</div>
                                 </td>
                                 <td style="font-size:12.5px">{{ r.lists.join(', ') }}</td>
-                                <td class="text-end"><button class="tbl-icon-btn" title="Open the charts" @click="openChart(r)"><i class="bi bi-bar-chart-line"></i></button></td>
+                                <td class="text-end text-nowrap"><button class="tbl-icon-btn me-1" title="Add to a trade bucket (no buy / sell yet)" @click="openBucket(r)"><i class="bi bi-folder-plus"></i></button><button class="tbl-icon-btn" title="Open the charts" @click="openChart(r)"><i class="bi bi-bar-chart-line"></i></button></td>
                             </tr>
                         </tbody>
                     </table>
@@ -283,5 +289,6 @@ const syncedText = computed(() => fresh.value && fresh.value.last_synced ? fmtDa
         </template>
     </div>
 
+    <AddToBucketAside :show="showBucket" :item="bucketItem" @close="showBucket = false" />
     <ChartPopup :show="showChartPopup" :items="popupItems" :start-index="popupStart" @close="showChartPopup = false" @rated="onChartRated" />
 </template>

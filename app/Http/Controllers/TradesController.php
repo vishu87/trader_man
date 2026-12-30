@@ -83,7 +83,9 @@ class TradesController extends Controller
             $mark = TradeLedger::mark($led, $price);
 
             return [
-                'id' => $t->id, 'exchange' => $t->exchange, 'symbol' => $t->symbol, 'com_id' => $t->com_id, 'ai_track' => (int) ($t->company->ai_track ?? 0), 'bucket_id' => (int) $t->bucket_id, 'notes' => $t->notes,
+                'id' => $t->id, 'exchange' => $t->exchange, 'symbol' => $t->symbol, 'com_id' => $t->com_id, 'ai_track' => (int) ($t->company->ai_track ?? 0),
+                'technical_rating' => ($t->company->technical_rating ?? null) !== null ? (float) $t->company->technical_rating : null,
+                'tech_reviewed_at' => $t->company->ai_tech_reviewed_at ? substr((string) $t->company->ai_tech_reviewed_at, 0, 10) : null, 'bucket_id' => (int) $t->bucket_id, 'notes' => $t->notes,
                 'qty' => $led['qty'], 'avg_price' => $led['avg_price'], 'invested' => $led['invested'],
                 'bought_qty' => $led['bought_qty'], 'bought_value' => $led['bought_value'], 'sold_qty' => $led['sold_qty'], 'sold_value' => $led['sold_value'],
                 'realised' => $led['realised'], 'realised_gross' => $led['realised_gross'], 'charges' => $led['charges'],
@@ -218,6 +220,17 @@ class TradesController extends Controller
         ])->values();
 
         return Response::json(['success' => true, 'orders' => $list], 200);
+    }
+
+    /** The buckets, each flagged when the given company (com_id, or symbol + exchange) already has a trade in it — for "add to a trade bucket" pickers. */
+    public function buckets(Request $request)
+    {
+        User::AuthenticateUser($request->header('apiToken'));
+
+        $c = $request->filled('com_id') ? Company::find((int) $request->com_id) : ($request->filled('symbol') ? Company::lookup((string) $request->symbol, $request->input('exchange') ?: 'NSE') : null);
+        $in = $c ? Trade::where('com_id', $c->id)->pluck('bucket_id')->map(fn ($b) => (int) $b)->all() : [];
+
+        return Response::json(['success' => true, 'com_id' => $c->id ?? null, 'buckets' => TradeBucket::orderBy('sort_order')->orderBy('id')->get()->map(fn ($b) => ['id' => $b->id, 'name' => $b->name, 'has' => in_array($b->id, $in, true)])->values()], 200);
     }
 
     /** Move a trade to another bucket. */

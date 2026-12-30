@@ -31,6 +31,7 @@ const followFilter = ref('all');
 const trackingView = ref('without');
 
 const sortBy  = ref('symbol');
+const techTone = (v) => v >= 7 ? 'chip-green' : v >= 5 ? 'chip-amber' : 'chip-red';
 const sortDir = ref('asc');
 
 const showBucketForm  = ref(false);
@@ -479,6 +480,9 @@ function onUploaded(s) {
                             <th v-if="tab === 'all'" class="th-sort" :class="{ sorted: sortBy === 'bucket_name' }" @click="sort('bucket_name')">
                                 Bucket <i class="bi" :class="sortIcon('bucket_name')"></i>
                             </th>
+                            <th class="th-sort text-center" :class="{ sorted: sortBy === 'technical_rating' }" @click="sort('technical_rating')" title="Latest AI technical rating (out of 10)">
+                                Tech <i class="bi" :class="sortIcon('technical_rating')"></i>
+                            </th>
                             <th class="th-sort text-end" :class="{ sorted: sortBy === 'quantity' }" @click="sort('quantity')">
                                 Qty <i class="bi" :class="sortIcon('quantity')"></i>
                             </th>
@@ -508,12 +512,12 @@ function onUploaded(s) {
                     </thead>
                     <tbody>
                         <tr v-if="loading && !holdings.length">
-                            <td :colspan="tab === 'all' ? 13 : 12" class="text-center py-5 text-muted">
+                            <td :colspan="tab === 'all' ? 14 : 13" class="text-center py-5 text-muted">
                                 <span class="spinner-border spinner-border-sm me-2"></span> Loading…
                             </td>
                         </tr>
                         <tr v-else-if="!rows.length">
-                            <td :colspan="tab === 'all' ? 13 : 12" class="text-center py-5 text-muted">
+                            <td :colspan="tab === 'all' ? 14 : 13" class="text-center py-5 text-muted">
                                 {{ search ? 'No stocks match your search' : (buckets.length ? 'No stocks yet' : 'Create a bucket to get started') }}
                             </td>
                         </tr>
@@ -537,6 +541,10 @@ function onUploaded(s) {
                                     <div class="cell-secondary mono" :class="{ 'text-primary': h.exchange !== 'NSE' }" title="Exchange : Zerodha symbol used for LTP">{{ h.exchange }}:{{ h.zerodha_symbol }}</div>
                                 </td>
                                 <td v-if="tab === 'all'" style="font-size:13px">{{ h.bucket_name }}</td>
+                                <td class="text-center">
+                                    <SymbolLink v-if="h.technical_rating !== null" :symbol="h.symbol" :exchange="h.exchange" :com-id="h.com_id" class="text-decoration-none"><span class="status-chip" :class="techTone(h.technical_rating)" :title="'Latest AI technical rating' + (h.tech_reviewed_at ? ' (' + fmtDate(h.tech_reviewed_at) + ')' : '')">{{ h.technical_rating.toFixed(1) }}</span></SymbolLink>
+                                    <span v-else class="text-muted" title="No AI technical review yet">—</span>
+                                </td>
                                 <td class="text-num">{{ fmtNum(h.quantity) }}</td>
                                 <td class="text-num">{{ fmtPrice(h.avg_price) }}</td>
                                 <td class="text-num">
